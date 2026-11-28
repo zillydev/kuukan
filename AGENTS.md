@@ -37,7 +37,7 @@ A headless tart macOS 27 VM per checkout (`wm-<hash>`, state in `/tmp/devkit-kuu
 
 ## Docs
 
-`docs/specs/<date>-<name>-design.md` holds design specs, kept to the code's current state (a change that alters what a spec describes updates it in the same branch); a draft spec for a `(needs design)` item lives there too, named by its `TODOS.md` entry. `docs/agent-vm.md` is the VM how-to. `FEATURES.md` and `CHANGELOG.md` follow the repo's conventions.
+`docs/specs/<date>-<name>-design.md` holds design specs, kept to the code's current state (a change that alters what a spec describes updates it in the same branch); a draft spec for a `(needs design)` item lives there too, named by its `TODOS.md` entry. `docs/agent-vm.md` is the VM how-to and `docs/spacesd-invariants.md` holds `spacesd`'s runtime invariants (SkyLight loop, SA opcodes, Accessibility signing, display hotplug and yabai index lag). `FEATURES.md` and `CHANGELOG.md` follow the repo's conventions.
 
 ## Working in parallel
 
