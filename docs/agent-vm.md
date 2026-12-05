@@ -13,7 +13,7 @@ Only needed if `wm-golden` is gone (`tart list`). About 45 minutes, mostly downl
    - `echo admin | sudo -S nvram boot-args=-arm64e_preview_abi`
    - TCC Accessibility and Screen Recording for `/bin/bash` (the runner's process; see `provision-golden.sh` for the sqlite insert)
    - then `sudo shutdown -h now` from inside the guest (a host `tart stop` can lose the boot-args).
-5. `make golden`: everything else (LaunchAgent for the runner, passwordless sudo, fonts, Command Line Tools for `python3`, menu bar and Dock autohide, input grants). It is idempotent; rerun it after changing it. It needs one of the two VM slots, takes about half a minute on a provisioned image, and leaves the script's version in the guest's `~/.agent-golden`, which every clone carries and `scripts/agent-app.sh start` compares with its checkout's.
+5. `make golden`: everything else (LaunchAgent for the runner, passwordless sudo, fonts, Command Line Tools for `python3`, menu bar and Dock autohide, input grants, and a copy of the host's `/Applications/Microsoft Edge.app` for SpaceLink's proof, which must be installed on the host). Edge's policies (no sign-in or sync, no first-run, default-browser or restore prompts) are managed preferences, which macOS clears at each boot, so `scripts/vm/guest-up.sh` writes them on every start and sync. It is idempotent; rerun it after changing it. It needs one of the two VM slots, takes about half a minute on a provisioned image, and leaves the script's version in the guest's `~/.agent-golden`, which every clone carries and `scripts/agent-app.sh start` compares with its checkout's.
 
 ## Checking it
 

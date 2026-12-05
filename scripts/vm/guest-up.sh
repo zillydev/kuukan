@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs inside the agent VM: installs the payload agent-app.sh staged in the share (this checkout's configs,
-# the host's yabai/sketchybar/skhd binaries, a spacesd build) and (re)starts the four services.
+# the host's yabai/sketchybar/skhd binaries, a spacesd build, SpaceLink) and (re)starts the four services.
 set -u
 P="/Volumes/My Shared Files/agent/${1:?usage: guest-up.sh PAYLOAD_DIR}"
 L="$HOME/agent-logs"
@@ -25,6 +25,30 @@ cp "$P/config.default.json" "$HOME/.config/kuukan/config.default.json"
 SD="$HOME/.config/kuukan/spacesd"
 rm -rf "$SD" && mkdir -p "$SD" && cp -R "$P/spacesd/bin" "$P/spacesd/scripts" "$SD/"
 bash "$P/render-skhdrc.sh" -o "$HOME/.config/skhd/skhdrc"
+pkill -x SpaceLink
+bash "$P/install-spacelink.sh" "$P/SpaceLink.app" || exit 1
+# Edge (copied into wm-golden) may never sign in, since the guest has internet, and its first-run and default-browser
+# prompts would cover what a snap shows. Its mandatory policies are managed prefs, which macOS clears at each boot.
+sudo tee "/Library/Managed Preferences/com.microsoft.Edge.plist" >/dev/null <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>BrowserSignin</key><integer>0</integer>
+<key>SyncDisabled</key><true/>
+<key>HideFirstRunExperience</key><true/>
+<key>DefaultBrowserSettingEnabled</key><false/>
+<key>AutoImportAtFirstRun</key><integer>4</integer>
+<key>PromotionalTabsEnabled</key><false/>
+<key>ShowRecommendationsEnabled</key><false/>
+<key>TranslateEnabled</key><false/>
+<key>RestoreOnStartup</key><integer>5</integer>
+<key>HideRestoreDialogEnabled</key><true/>
+</dict></plist>
+PLIST
+sudo chmod 644 "/Library/Managed Preferences/com.microsoft.Edge.plist"
+sudo killall cfprefsd; killall cfprefsd
+# The policies do not cover the installer's "complete your installation" dialog; this marker does.
+mkdir -p "$HOME/Library/Application Support/Microsoft Edge" && touch "$HOME/Library/Application Support/Microsoft Edge/First Run"
 
 # TCC checks each binary itself, not the runner that started it. Keyed by signing identifier, not cdhash,
 # so a grant survives the host rebuilding the binary.

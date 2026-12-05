@@ -26,10 +26,10 @@ live() { out="$(LIVE_MAIN="$T/repo" LIVE_DRY=1 LIVE_AGENTS="$T/agents" LIVE_CONF
 g() { git -C "$T/repo" "$@"; }
 commit() { g add -A && g -c user.name=t -c user.email=t@example.com commit -q --no-gpg-sign -m "$1"; }
 
-mkdir -p "$T/repo"/{sketchybar/plugins,yabai,skhd,spacesd/src,spacesd/launchd,docs}
+mkdir -p "$T/repo"/{sketchybar/plugins,yabai,skhd,spacesd/src,spacesd/launchd,tools/spacelink,docs}
 git -C "$T" init -q -b main repo
 for f in sketchybar/sketchybarrc sketchybar/plugins/appearance.swift yabai/yabairc yabai/maximize.sh skhd/skhdrc \
-  spacesd/src/spacesd.c docs/notes.md; do echo one >"$T/repo/$f"; done
+  spacesd/src/spacesd.c tools/spacelink/main.swift docs/notes.md; do echo one >"$T/repo/$f"; done
 echo '<string>@SPACESD_BIN@</string>' >"$T/repo/spacesd/launchd/dev.zilly.spacesd.plist.in"
 echo /worktrees/ >"$T/repo/.gitignore"
 commit base
@@ -47,6 +47,7 @@ branch helper sketchybar/plugins/appearance.swift
 branch wm yabai/yabairc skhd/skhdrc
 branch plist spacesd/launchd/dev.zilly.spacesd.plist.in
 branch docs docs/notes.md
+branch link tools/spacelink/main.swift
 # A branch that is checked out in a worktree, as every feature branch is.
 g worktree add -q "$T/repo/worktrees/held" -b held main
 echo held >"$T/repo/worktrees/held/sketchybar/sketchybarrc"
@@ -72,6 +73,8 @@ live try helper
 expect "try: a plugin helper" 'would: make -C .*/repo build' 'would: sketchybar --reload'
 live try wm
 expect "try: yabairc and skhdrc" 'would: yabai --restart-service' 'would: skhd --reload' '!sketchybar'
+live try link
+expect "try: SpaceLink" 'would: make -C .*/repo spacelink' '!make -C .*/repo build' '!sketchybar' '!yabai' '!launchctl'
 live try plist
 expect "try: the launchd plist" 'would: render .*dev.zilly.spacesd.plist.in' 'would: launchctl bootout' 'would: launchctl bootstrap gui/[0-9]+ ' '!kickstart'
 real try plist
@@ -83,7 +86,7 @@ live try docs
 expect "try: nothing the desktop runs" 'nothing on the desktop changes' '!would:'
 
 live deploy
-expect "deploy: no record of the last one applies everything" 'would: make -C .*/repo build' 'would: make -C .*/spacesd bin/spacesd' 'would: yabai --restart-service' 'would: sketchybar --reload'
+expect "deploy: no record of the last one applies everything" 'would: make -C .*/repo build' 'would: make -C .*/repo spacelink' 'would: make -C .*/spacesd bin/spacesd' 'would: yabai --restart-service' 'would: sketchybar --reload'
 g rev-parse HEAD >"$T/repo/.git/live-commit"
 g -c user.name=t -c user.email=t@example.com merge -q --no-gpg-sign --squash daemon >/dev/null 2>&1 && commit "merge daemon"
 live deploy

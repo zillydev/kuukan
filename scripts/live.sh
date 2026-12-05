@@ -15,7 +15,7 @@ usage() {
 live.sh try BRANCH   check BRANCH out in the main checkout (detached) and apply it
 live.sh back         return the main checkout to main and apply that
 live.sh deploy       apply the main checkout as it stands (after a merge)
-Applying rebuilds a changed helper, rebuilds and restarts a changed spacesd, restarts yabai for a changed
+Applying rebuilds a changed helper, rebuilds and reinstalls a changed SpaceLink, rebuilds and restarts a changed spacesd, restarts yabai for a changed
 yabairc, and reloads skhd and the bar for their changed configs. LIVE_DRY=1 prints those steps and changes nothing, the checkout included.
 EOF
   exit 1
@@ -70,6 +70,7 @@ apply() {
     if has '^sketchybar/plugins/bt_battery\.'; then echo "live: bt_battery was rebuilt; macOS may ask for its Bluetooth access again"; fi
     did=1
   fi
+  if has '^(tools/spacelink/|scripts/install-spacelink\.sh$)'; then run make -C "$MAIN" spacelink || return 1; did=1; fi
   if has '^spacesd/(src/|vendor/|makefile$)'; then
     run make -C "$MAIN/spacesd" bin/spacesd DEPLOY=1 || return 1
   fi

@@ -67,5 +67,9 @@
     "destroy_space": "alt - w",
     "restart_yabai": "ctrl + alt + cmd - r"
   },
+  "link_router": {
+    "enabled": false,
+    "browser_bundle_id": "com.microsoft.edgemac"
+  },
   "session_status_file": "~/.config/claude-code-manager/session-status.json"
 }

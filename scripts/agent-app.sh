@@ -44,7 +44,8 @@ stage() {
     "$(readlink -f "$(command -v skhd)")" "$ROOT/build/guestinput" "$p/bin/"
   for x in sketchybar yabai skhd; do cp -R "$ROOT/$x" "$p/config/$x"; done
   cp "$ROOT/config.default.json" "$p/config.default.json"
-  cp "$ROOT/scripts/render-skhdrc.sh" "$p/render-skhdrc.sh"
+  cp "$ROOT/scripts/render-skhdrc.sh" "$ROOT/scripts/install-spacelink.sh" "$p/"
+  cp -R "$ROOT/build/SpaceLink.noindex/SpaceLink.app" "$p/SpaceLink.app"
   cp -R "$ROOT/fixtures" "$p/fixtures"
   # The main checkout's spacesd/bin/spacesd is what launchd runs: building there would deploy it.
   if [[ "$(cd "$SPACESD_DIR" && pwd -P)" != "$(cd "$MAIN/spacesd" && pwd -P)" ]]; then

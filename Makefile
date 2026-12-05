@@ -1,12 +1,16 @@
 PROJ ?= proj
 PLUGINS := sketchybar/plugins
+# Out of Spotlight's sight, so LaunchServices never learns of a checkout's build and hands it links meant for the
+# installed ~/Applications/SpaceLink.app.
+SPACELINK := build/SpaceLink.noindex/SpaceLink.app
+SPACELINK_SRC := tools/spacelink/Routing.swift tools/spacelink/main.swift
 SHELL_SCRIPTS := $(shell git ls-files -co --exclude-standard -- '*.sh' 'sketchybar/sketchybarrc' 'yabai/yabairc' 'scripts/ui' 'scripts/prove')
 
-.PHONY: build lint test agent stop proofs golden install apply try back deploy dev-guided
+.PHONY: build spacelink lint test agent stop proofs golden install apply try back deploy dev-guided
 
-## Helpers the bar runs, and the VM's input tool. Built only when the source is newer, so a binary that
+## Helpers the bar runs, SpaceLink, and the VM's input tool. Built only when the source is newer, so a binary that
 ## holds a TCC grant (bt_battery: Bluetooth) is not re-signed for nothing.
-build: $(PLUGINS)/appearance $(PLUGINS)/bt_battery build/guestinput
+build: $(PLUGINS)/appearance $(PLUGINS)/bt_battery $(SPACELINK) build/guestinput
 
 $(PLUGINS)/appearance: $(PLUGINS)/appearance.swift
 	swiftc -O $< -o $@
@@ -14,6 +18,22 @@ $(PLUGINS)/appearance: $(PLUGINS)/appearance.swift
 $(PLUGINS)/bt_battery: $(PLUGINS)/bt_battery.swift $(PLUGINS)/bt_battery.plist
 	swiftc -O $< -o $@ -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker $(PLUGINS)/bt_battery.plist
 	codesign -fs - --identifier dev.zilly.sketchybar.bt-battery $@
+
+# A 14.0 floor: swiftc's default, the build host's own version, is newer than the VM's and LaunchServices refuses it.
+$(SPACELINK): $(SPACELINK_SRC) tools/spacelink/Info.plist
+	@mkdir -p $@/Contents/MacOS
+	cp tools/spacelink/Info.plist $@/Contents/Info.plist
+	swiftc -O -target arm64-apple-macos14.0 $(SPACELINK_SRC) -o $@/Contents/MacOS/SpaceLink
+	codesign -fs - --identifier dev.zilly.kuukan.spacelink $@
+	@touch $@
+
+## Install SpaceLink to ~/Applications when link_router.enabled is set, or update a copy already there.
+spacelink: $(SPACELINK)
+	@scripts/install-spacelink.sh $(SPACELINK)
+
+build/spacelink-test: tools/spacelink/Routing.swift tools/spacelink/test/main.swift
+	@mkdir -p build
+	swiftc $^ -o $@
 
 build/guestinput: tools/guestinput.swift
 	@mkdir -p build
@@ -28,7 +48,8 @@ lint:
 	@if command -v shellcheck >/dev/null; then shellcheck -S error $(SHELL_SCRIPTS); \
 	else echo "lint: shellcheck is not installed (brew install shellcheck), so the scripts were only parsed"; fi
 
-test: lint build
+test: lint build build/spacelink-test
+	build/spacelink-test
 	$(MAKE) -C spacesd test
 	scripts/live_test.sh
 
@@ -59,16 +80,17 @@ try:
 back deploy:
 	@scripts/live.sh $@
 
-## Apply ~/.config/kuukan/config.json changes (regenerates skhdrc and reloads services).
-apply:
+## Apply ~/.config/kuukan/config.json changes (regenerates skhdrc, installs SpaceLink when enabled, reloads services).
+apply: spacelink
 	@scripts/render-skhdrc.sh -o "$$HOME/.config/kuukan/skhdrc"
 	@yabai --restart-service
 	@sketchybar --reload
 	@skhd --reload
 	@"$$HOME/.config/kuukan/spacesd/bin/spacesd" -m repaint >/dev/null 2>&1 || true
 
-## Link ~/.config to this checkout, initialize ~/.config/kuukan/config.json, and render the LaunchAgent plist.
-install:
+## Link ~/.config to this checkout, initialize ~/.config/kuukan/config.json, render the LaunchAgent plist, and
+## install SpaceLink when link_router.enabled is set.
+install: spacelink
 	@mkdir -p "$$HOME/.config/kuukan" "$$HOME/Library/LaunchAgents"
 	@for x in sketchybar yabai; do \
 	  t="$(CURDIR)/$$x"; l="$$HOME/.config/$$x"; \

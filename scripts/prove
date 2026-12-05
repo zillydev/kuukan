@@ -23,6 +23,7 @@ vm_running && was_running=1
 
 # What a proof may leave behind and a service restart keeps: its windows and the spaces it made.
 RESET='pkill -x TextEdit 2>/dev/null
+pkill -x "Microsoft Edge" 2>/dev/null
 while n=$(yabai -m query --spaces | jq length) && [ "$n" -gt 2 ]; do yabai -m space --destroy "$n" || break; done
 : >~/.config/spacesd/names
 rm -f ~/.config/kuukan/config.json'
