@@ -54,6 +54,17 @@ static void serve_client(int fd) {
   close(fd);
 }
 
+static bool daemon_already_running(void) {
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) return false;
+  struct sockaddr_un addr = {0};
+  addr.sun_family = AF_UNIX;
+  snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", g_sock_path);
+  bool live = connect(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0;
+  close(fd);
+  return live;
+}
+
 static void control_server_start(void) {
   unlink(g_sock_path);
   int lfd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -136,10 +147,21 @@ int main(int argc, char** argv) {
   snprintf(g_sock_path, sizeof(g_sock_path), "%s/.config/spacesd/sock", home);
   snprintf(g_pairs_path, sizeof(g_pairs_path), "%s/.config/spacesd/mirrors", home);
 
-  if (argc >= 2 && strcmp(argv[1], "-m") == 0)
+  bool shadow = false;
+  enum cli_mode mode = parse_cli_args(argc, argv, &shadow);
+  if (mode == CLI_HELP || mode == CLI_ERR) {
+    fprintf(mode == CLI_HELP ? stdout : stderr,
+            "usage: spacesd [--shadow] | spacesd -m <command> [args...]\n");
+    return mode == CLI_HELP ? 0 : 2;
+  }
+  if (mode == CLI_CLIENT)
     return client_main(argc - 2, argv + 2);
-  for (int i = 1; i < argc; i++)
-    if (strcmp(argv[i], "--shadow") == 0) g_shadow = true;
+  g_shadow = shadow;
+
+  if (daemon_already_running()) {
+    fprintf(stderr, "spacesd: already running (%s)\n", g_sock_path);
+    return 1;
+  }
 
   config_load(&g_cfg, home);
   snprintf(g_ccm_path, sizeof(g_ccm_path), "%s", g_cfg.ccm_path);

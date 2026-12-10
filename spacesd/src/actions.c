@@ -148,32 +148,102 @@ static void cmd_destroy(char* reply, size_t rsz) {
   int p = active_primary();
   if (p < 0) { snprintf(reply, rsz, "err: no active space"); return; }
   if (g_sp[p].mc <= PINNED) { snprintf(reply, rsz, "refused: pinned"); return; }
-  char p_uuid[40], s_uuid[40] = "";
-  memcpy(p_uuid, g_sp[p].uuid, 40);
-  if (g_sp[p].pair >= 0) memcpy(s_uuid, g_sp[g_sp[p].pair].uuid, 40);
-  char err[128] = "";
 
-  if (s_uuid[0]) {
-    rebuild_windows();
-    uint64_t s_sid = g_sp[g_sp[p].pair].sid;
-    for (int w = 0; w < g_nwin; w++)
-      if (g_win[w].sid == s_sid) move_window(g_win[w].wid, p);
+  struct destroy_plan plan = plan_destroy(g_sp, g_nsp, p);
+  if (!plan.allowed) {
+    snprintf(reply, rsz, "refused: last space on display");
+    return;
   }
-  int neighbor = pick_destroy_neighbor(g_sp, g_nsp, p);
-  g_gen++;
-  if (neighbor >= 0 && yabai_agrees(neighbor))
-    yabai_cmdf(err, sizeof(err), "space --focus %d", g_sp[neighbor].mc);
 
-  for (int pass = 0; pass < 2; pass++) {
-    const char* uuid = pass == 0 ? s_uuid : p_uuid;
-    if (!uuid[0]) continue;
-    wait_rebuild();
-    int idx = sp_by_uuid(uuid);
-    if (idx >= 0 && !destroy_space(idx, err, sizeof(err)))
-      logln("destroy: %s", err);
+  char p_uuid[40], s_uuid[40] = "", t_uuid[40] = "";
+  memcpy(p_uuid, g_sp[p].uuid, 40);
+  if (plan.mirror >= 0) memcpy(s_uuid, g_sp[plan.mirror].uuid, 40);
+  if (plan.d1_target >= 0) memcpy(t_uuid, g_sp[plan.d1_target].uuid, 40);
+
+  // Switch both displays off via SA 0x02 before destroying (instant, no transition or MRU yank).
+  g_gen++;
+  if (plan.d1_target >= 0 && g_sp[p].visible)
+    yabai_sa_space_switch(g_sp[plan.d1_target].sid);
+  if (plan.mirror >= 0 && plan.mirror_target >= 0 && g_sp[plan.mirror].visible)
+    yabai_sa_space_switch(g_sp[plan.mirror_target].sid);
+
+  for (int w = 0; w < 10; w++) {
+    usleep(30000);
+    rebuild_spaces();
+    int pi = sp_by_uuid(p_uuid);
+    int si = s_uuid[0] ? sp_by_uuid(s_uuid) : -1;
+    if ((pi < 0 || !g_sp[pi].visible) && (si < 0 || !g_sp[si].visible)) break;
+  }
+
+  // Destroy primary first so a failure never leaves D2 short of a mirror or wipes the primary's name.
+  char err[128] = "";
+  int pi = sp_by_uuid(p_uuid);
+  if (pi >= 0 && !destroy_space(pi, err, sizeof(err))) {
+    logln("destroy: primary: %s", err);
+    full_resync("destroy");
+    snprintf(reply, rsz, "err: destroy: %s", err);
+    return;
   }
   names_set(p_uuid, NULL);
+
+  if (s_uuid[0]) {
+    rebuild_spaces();
+    int si = sp_by_uuid(s_uuid);
+    if (si >= 0) {
+      int dest = t_uuid[0] ? sp_by_uuid(t_uuid) : -1;
+      if (dest < 0) dest = sp_by_mc(PINNED);
+      if (dest >= 0) {
+        for (int pass = 0; pass < 4; pass++) {
+          rebuild_windows();
+          uint64_t s_sid = g_sp[si].sid;
+          int moved = 0;
+          for (int w = 0; w < g_nwin; w++) {
+            if (g_win[w].sid == s_sid) {
+              move_window(g_win[w].wid, dest);
+              moved++;
+            }
+          }
+          if (!moved) break;
+          usleep(60000);
+          rebuild_spaces();
+          si = sp_by_uuid(s_uuid);
+          dest = t_uuid[0] ? sp_by_uuid(t_uuid) : -1;
+          if (dest < 0) dest = sp_by_mc(PINNED);
+          if (si < 0 || dest < 0) break;
+        }
+      }
+      if (si >= 0 && !destroy_space(si, err, sizeof(err))) {
+        logln("destroy: mirror: %s", err);
+        // Push surviving empty mirror to the end of its display so remaining pairs stay aligned for sweep.
+        rebuild_spaces();
+        si = sp_by_uuid(s_uuid);
+        if (si >= 0) {
+          int last = -1;
+          for (int i = 0; i < g_nsp; i++)
+            if (g_sp[i].display == g_sp[si].display
+                && (last < 0 || g_sp[i].mc > g_sp[last].mc))
+              last = i;
+          if (last >= 0 && last != si && yabai_agrees(si) && yabai_agrees(last))
+            yabai_cmdf(err, sizeof(err), "space %d --move %d", g_sp[si].mc, g_sp[last].mc);
+        }
+      }
+    }
+  }
+
   full_resync("destroy");
+
+  // Restore keyboard focus to a windowed half of the landing pair; never Dock-switch an empty space.
+  if (t_uuid[0]) {
+    int ti = sp_by_uuid(t_uuid);
+    if (ti >= 0) {
+      int dock = -1;
+      if (win_on_sid(g_sp[ti].sid) > 0) dock = ti;
+      else if (g_sp[ti].pair >= 0 && win_on_sid(g_sp[g_sp[ti].pair].sid) > 0)
+        dock = g_sp[ti].pair;
+      if (dock >= 0 && yabai_agrees(dock))
+        yabai_cmdf(err, sizeof(err), "space --focus %d", g_sp[dock].mc);
+    }
+  }
   snprintf(reply, rsz, "ok");
 }
 

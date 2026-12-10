@@ -187,21 +187,40 @@ int find_new_space(char snapshot[][40], int snap_n) {
 // Destroy by sid inside the Dock; avoids yabai's lagging space index map.
 bool destroy_space(int i, char* err, size_t errsz) {
   uint64_t sid = g_sp[i].sid;
-  int on_display = 0;
-  for (int j = 0; j < g_nsp; j++) if (g_sp[j].display == g_sp[i].display) on_display++;
+  int disp = g_sp[i].display;
+  int on_display = 0, fallback = -1;
+  for (int j = 0; j < g_nsp; j++) {
+    if (g_sp[j].display == disp) {
+      on_display++;
+      if (j != i && fallback < 0) fallback = j;
+    }
+  }
   if (SLSSpaceGetType(g_cid, sid) != 0 || on_display < 2) {
     snprintf(err, errsz, "refused: not a user space or last on its display");
     return false;
   }
-  for (int t = 0; t < 3; t++) {
+  // Never ask Dock to remove a currently visible space; SA 0x02 switches off without animation.
+  if (g_sp[i].visible && fallback >= 0) {
+    yabai_sa_space_switch(g_sp[fallback].sid);
+    for (int w = 0; w < 10; w++) {
+      usleep(30000);
+      rebuild_spaces();
+      int cur = sp_by_sid(sid);
+      if (cur < 0) return true;
+      if (!g_sp[cur].visible) break;
+    }
+  }
+  for (int t = 0; t < 5; t++) {
     int w = 0;
     while (!yabai_sa_space_destroy(sid)) {
       if (++w > 20) { snprintf(err, errsz, "sa socket"); return false; }
       usleep(100000);
     }
-    usleep(150000);
-    rebuild_spaces();
-    if (sp_by_sid(sid) < 0) return true;
+    for (int p = 0; p < 4; p++) {
+      usleep(50000);
+      rebuild_spaces();
+      if (sp_by_sid(sid) < 0) return true;
+    }
   }
   snprintf(err, errsz, "sid %llu survived destroy", (unsigned long long)sid);
   return false;

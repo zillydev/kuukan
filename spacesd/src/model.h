@@ -38,8 +38,19 @@ struct badge {
   char label[24];
 };
 
+struct destroy_plan {
+  bool allowed;
+  int d1_target;     // index on p's display to switch to before destroy (-1 if none)
+  int mirror;        // mirror index to destroy after p (-1 if none or last on its display)
+  int mirror_target; // index on mirror's display to switch to before destroy (-1 if none)
+};
+
+enum cli_mode { CLI_DAEMON = 0, CLI_CLIENT = 1, CLI_HELP = 2, CLI_ERR = 3 };
+
 void buf_appendf(char* buf, size_t cap, size_t* off, const char* fmt, ...)
     __attribute__((format(printf, 4, 5)));
 void pair_spaces(struct sp* sp, int nsp, int ndisplays);
 int find_new_space_in(const struct sp* sp, int nsp, char snapshot[][40], int snap_n);
 int pick_destroy_neighbor(const struct sp* sp, int nsp, int p);
+struct destroy_plan plan_destroy(const struct sp* sp, int nsp, int p);
+enum cli_mode parse_cli_args(int argc, char* const* argv, bool* shadow);

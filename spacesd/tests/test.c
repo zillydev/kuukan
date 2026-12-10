@@ -110,6 +110,75 @@ static void test_model(void) {
   assert(pick_destroy_neighbor(sp, 6, 2) == 1); // prefers left
   assert(pick_destroy_neighbor(sp, 6, 1) == 2); // falls back to right
   assert(pick_destroy_neighbor(sp, 2, 1) == -1); // only general space
+
+  // plan_destroy: dual-display middle, first, only general, pinned, unpaired.
+  struct sp d2sp[7] = {
+    {.sid = 1, .uuid = "p1", .display = 1, .mc = 1},
+    {.sid = 2, .uuid = "g1", .display = 1, .mc = 2},
+    {.sid = 3, .uuid = "g2", .display = 1, .mc = 3},
+    {.sid = 4, .uuid = "g3", .display = 1, .mc = 4},
+    {.sid = 5, .uuid = "m1", .display = 2, .mc = 5},
+    {.sid = 6, .uuid = "m2", .display = 2, .mc = 6},
+    {.sid = 7, .uuid = "m3", .display = 2, .mc = 7},
+  };
+  pair_spaces(d2sp, 7, 2);
+  struct destroy_plan dp = plan_destroy(d2sp, 7, 2); // mc=3 (g2) -> left g1, mirror m2 -> m1
+  assert(dp.allowed && dp.d1_target == 1 && dp.mirror == 5 && dp.mirror_target == 4);
+
+  dp = plan_destroy(d2sp, 7, 1); // mc=2 (g1) -> right g2, mirror m1 -> m2
+  assert(dp.allowed && dp.d1_target == 2 && dp.mirror == 4 && dp.mirror_target == 5);
+
+  dp = plan_destroy(d2sp, 7, 0); // pinned refused
+  assert(!dp.allowed);
+
+  // Dual display with only 1 general space: D1 falls back to pinned, D2's last space is not destroyed.
+  struct sp d2one[3] = {
+    {.sid = 1, .uuid = "p1", .display = 1, .mc = 1},
+    {.sid = 2, .uuid = "g1", .display = 1, .mc = 2},
+    {.sid = 3, .uuid = "m1", .display = 2, .mc = 3},
+  };
+  pair_spaces(d2one, 3, 2);
+  dp = plan_destroy(d2one, 3, 1);
+  assert(dp.allowed && dp.d1_target == 0 && dp.mirror == -1 && dp.mirror_target == -1);
+
+  // Single display with only 1 general space: falls back to pinned.
+  struct sp d1one[2] = {
+    {.sid = 1, .uuid = "p1", .display = 1, .mc = 1},
+    {.sid = 2, .uuid = "g1", .display = 1, .mc = 2},
+  };
+  pair_spaces(d1one, 2, 1);
+  dp = plan_destroy(d1one, 2, 1);
+  assert(dp.allowed && dp.d1_target == 0 && dp.mirror == -1 && dp.mirror_target == -1);
+
+  // Already-desynced unpaired primary (D1 has 3 generals, D2 has 2): destroying mc=4 leaves D2 alone.
+  struct sp desync[6] = {
+    {.sid = 1, .uuid = "p1", .display = 1, .mc = 1},
+    {.sid = 2, .uuid = "g1", .display = 1, .mc = 2},
+    {.sid = 3, .uuid = "g2", .display = 1, .mc = 3},
+    {.sid = 4, .uuid = "g3", .display = 1, .mc = 4},
+    {.sid = 5, .uuid = "m1", .display = 2, .mc = 5},
+    {.sid = 6, .uuid = "m2", .display = 2, .mc = 6},
+  };
+  pair_spaces(desync, 6, 2);
+  dp = plan_destroy(desync, 6, 3);
+  assert(dp.allowed && dp.d1_target == 2 && dp.mirror == -1 && dp.mirror_target == -1);
+
+  // CLI argument parsing: reject stray positional args so they never start a duplicate daemon.
+  bool shadow = true;
+  char* a_daemon[] = {"spacesd"};
+  assert(parse_cli_args(1, a_daemon, &shadow) == CLI_DAEMON && !shadow);
+  char* a_shadow[] = {"spacesd", "--shadow"};
+  assert(parse_cli_args(2, a_shadow, &shadow) == CLI_DAEMON && shadow);
+  char* a_client[] = {"spacesd", "-m", "status"};
+  assert(parse_cli_args(3, a_client, &shadow) == CLI_CLIENT);
+  char* a_help[] = {"spacesd", "--help"};
+  assert(parse_cli_args(2, a_help, &shadow) == CLI_HELP);
+  char* a_bare_m[] = {"spacesd", "-m"};
+  assert(parse_cli_args(2, a_bare_m, &shadow) == CLI_ERR);
+  char* a_typo[] = {"spacesd", "status"};
+  assert(parse_cli_args(2, a_typo, &shadow) == CLI_ERR);
+  char* a_extra[] = {"spacesd", "--shadow", "extra"};
+  assert(parse_cli_args(3, a_extra, &shadow) == CLI_ERR);
 }
 
 static void test_ccm(void) {
