@@ -186,8 +186,9 @@ int main(int argc, char** argv) {
   sweep_timer_start();
   papp_timer_start();
 
-  logln("spacesd up: displays=%d spaces=%d windows=%d names=%d ccm=%d papps=%d shadow=%d",
-        g_ndisplays, g_nsp, g_nwin, g_nnames, g_nccm, g_cfg.npapps, g_shadow);
+  logln("spacesd up: displays=%d spaces=%d windows=%d names=%d ccm=%d papps=%d shadow=%d ax=%d",
+        g_ndisplays, g_nsp, g_nwin, g_nnames, g_nccm, g_cfg.npapps, g_shadow,
+        sls_ax_trusted() ? 1 : 0);
   RunApplicationEventLoop();
   return 0;
 }

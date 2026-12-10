@@ -6,6 +6,7 @@ What changed in each release, written for people using kuukan. Build-time detail
 
 ## Unreleased
 
+- `spacesd` deploy builds (`make try`, `make back`, `make deploy`) refuse to build an ad-hoc binary when the `spacesd-selfsign` certificate is missing, `make install` creates the certificate automatically, `scripts/live.sh` warns after a restart if Accessibility permission (`ax=0`) is missing, and `spacesd` logs its Accessibility status at startup and when Dock badge reads fail.
 - Closing a space (`alt+w`) switches both displays off it before destroying the primary first and its mirror second, preventing a failed destroy from stranding the two displays out of sync or erasing the surviving space's name; `spacesd` also rejects unknown CLI arguments and refuses to start a second daemon over a live control socket.
 - Links can open on the Space you are on: with `link_router.enabled` set in `config.json` and SpaceLink chosen as the default web browser, a link becomes a tab in that Space's Edge window, or a new Edge window when the Space has none, instead of switching to another Space's window.
 - A pinned app's hotkey (alt+d for Discord) brings its window forward again when macOS registers the app's launch without a process id; it used to only activate the app without switching to space 1.

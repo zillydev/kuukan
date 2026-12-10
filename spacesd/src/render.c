@@ -66,6 +66,16 @@ void papp_poll(void) {
     papp_match(dock, nd < 0 ? 0 : nd, n, names, res.labels);
     dispatch_async(dispatch_get_main_queue(), ^{
       g_papp_inflight = false;
+      static bool ax_warned = false;
+      if (nd < 0) {
+        if (!ax_warned) {
+          logln("papp: Dock badge read unavailable (ax=%d)", sls_ax_trusted() ? 1 : 0);
+          ax_warned = true;
+        }
+      } else if (ax_warned) {
+        logln("papp: Dock badge read recovered");
+        ax_warned = false;
+      }
       if (gen != g_papp_gen) return;
       memcpy(g_papp_result, res.labels, sizeof(res.labels[0]) * (size_t)n);
       render_papps(false);

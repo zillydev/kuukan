@@ -52,10 +52,28 @@ applied() {
   sha="$(cat "$STAMP" 2>/dev/null)" && git -C "$MAIN" cat-file -e "$sha^{commit}" 2>/dev/null && echo "$sha"
 }
 
+check_spacesd_ax() {
+  local bin="$MAIN/spacesd/bin/spacesd"
+  [[ -x "$bin" ]] || return 0
+  local st="" i=0
+  while ((i < 20)); do
+    if st="$("$bin" -m status 2>/dev/null)" && grep -qE '\bax=[01]\b' <<<"$st"; then
+      break
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if grep -qE '\bax=0\b' <<<"$st"; then
+    echo "live: WARNING: spacesd does not have Accessibility permission (ax=0); pinned-app badges and full app activation are degraded." >&2
+    echo "live: Run: $bin -m axprompt" >&2
+    echo "live: Then enable spacesd in System Settings > Privacy & Security > Device Control and Data Access (Accessibility)." >&2
+  fi
+}
+
 # apply OLD NEW: brings the desktop from commit OLD to the checked-out NEW; an empty OLD applies everything.
 # It stops at the first step that fails, leaving the record of what the desktop is on unchanged.
 apply() {
-  local old=$1 new=$2 changed did=""
+  local old=$1 new=$2 changed did="" spacesd_restarted=""
   if [[ -n "$old" ]]; then changed="$(git -C "$MAIN" diff --name-only "$old" "$new")"; else changed="$(git -C "$MAIN" ls-files)"; fi
   has() { grep -qE "$1" <<<"$changed"; }
 
@@ -86,10 +104,15 @@ apply() {
       done
     fi
     run launchctl bootstrap "${SERVICE%/*}" "$AGENTS/dev.zilly.spacesd.plist" || return 1
+    spacesd_restarted=1
     did=1
   elif has '^spacesd/(src/|vendor/|makefile$)'; then
     run launchctl kickstart -k "$SERVICE" || return 1
+    spacesd_restarted=1
     did=1
+  fi
+  if [[ -n "$spacesd_restarted" && -z "${LIVE_DRY:-}" ]]; then
+    check_spacesd_ax
   fi
   if has '^(yabai/yabairc|config\.default\.json)$'; then run yabai --restart-service || return 1; did=1; fi
   if has '^(sketchybar/|config\.default\.json$)'; then run sketchybar --reload || return 1; did=1; fi

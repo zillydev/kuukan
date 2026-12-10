@@ -24,4 +24,4 @@ openssl pkcs12 -export -legacy -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -mac
   -out "$TMP/c.p12" -inkey "$TMP/k.pem" -in "$TMP/c.pem" -passout pass:spacesd -name spacesd-selfsign
 security import "$TMP/c.p12" -k "$KC" -P spacesd -A
 rm -rf "$TMP"
-echo "spacesd-selfsign created. Rebuild (make) then enable spacesd in System Settings > Privacy & Security > Accessibility."
+echo "spacesd-selfsign created. Rebuild (make) then enable spacesd in System Settings > Privacy & Security > Device Control and Data Access (Accessibility)."

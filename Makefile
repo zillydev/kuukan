@@ -117,3 +117,4 @@ install: spacelink
 	fi
 	@plist="$$HOME/Library/LaunchAgents/dev.zilly.spacesd.plist"; \
 	sed "s|@SPACESD_BIN@|$(CURDIR)/spacesd/bin/spacesd|g" "$(CURDIR)/spacesd/launchd/dev.zilly.spacesd.plist.in" > "$$plist" && echo "rendered $$plist"
+	@spacesd/scripts/setup-codesign.sh

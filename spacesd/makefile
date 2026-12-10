@@ -16,6 +16,9 @@ bin/spacesd: $(C_SRC) src/workspace.m src/*.h vendor/jsmn.h
 	@if [ "$(realpath $(CURDIR))/bin/spacesd" = "$(LIVE_BIN)" ] && [ -z "$(DEPLOY)" ]; then \
 	  echo "spacesd: launchd runs this binary, so building it here deploys. Build a branch in its worktree" >&2; \
 	  echo "(scripts/agent-app.sh does), and deploy with make try BRANCH=<branch>, back or deploy at the repo root." >&2; exit 1; fi
+	@if [ -n "$(DEPLOY)" ] && [ -z "$(SIGN_ID)" ]; then \
+	  echo "spacesd: spacesd-selfsign cert is missing from login.keychain-db; refusing ad-hoc deploy build (Accessibility grant would not persist)." >&2; \
+	  echo "Run $(realpath $(CURDIR))/scripts/setup-codesign.sh, then retry." >&2; exit 1; fi
 	@mkdir -p bin
 	clang $(CFLAGS) -x objective-c -fobjc-arc -c src/workspace.m -o bin/workspace.o
 	clang $(CFLAGS) $(C_SRC) bin/workspace.o -o $@ $(FRAMEWORKS)

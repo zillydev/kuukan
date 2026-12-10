@@ -110,11 +110,33 @@ real try docs
 real back
 [[ "$(cat "$T/repo/.git/live-commit")" == "$(g rev-parse main)" ]] && ok "the record follows the checkout" || fail "the record follows the checkout"
 
+# After restarting spacesd, live.sh checks `spacesd -m status` and warns on ax=0.
+branch daemon_ax spacesd/src/spacesd.c
+mkdir -p "$T/repo/spacesd/bin"
+cat >"$T/repo/spacesd/bin/spacesd" <<'EOF'
+#!/bin/sh
+echo "displays=1 spaces=2 windows=0 ccm=0 gen=1 shadow=0 ax=${FAKE_AX:-1}"
+EOF
+chmod +x "$T/repo/spacesd/bin/spacesd"
+rm -f "$T/repo/.git/live-commit"
+FAKE_AX=0 real try daemon_ax
+expect "try: daemon warns when ax=0" 'WARNING: spacesd does not have Accessibility' 'spacesd -m axprompt' 'Device Control and Data Access'
+FAKE_AX=1 real back
+expect "back: daemon quiet when ax=1" 'launchctl kickstart' '!WARNING: spacesd does not have Accessibility'
+rm -rf "$T/repo/spacesd/bin"
+
 # Named as the live binary, this checkout's spacesd must refuse to build without DEPLOY=1.
 if out="$(make -C "$ROOT/spacesd" -B bin/spacesd LIVE_BIN="$ROOT/spacesd/bin/spacesd" 2>&1)"; then
   fail "makefile: built the live binary without DEPLOY=1"
 else
   expect "makefile: refuses the live binary without DEPLOY=1" 'launchd runs' '!clang'
+fi
+
+# With DEPLOY=1 and no spacesd-selfsign cert, the makefile must refuse an ad-hoc deploy build.
+if out="$(make -C "$ROOT/spacesd" -B bin/spacesd DEPLOY=1 SIGN_ID= 2>&1)"; then
+  fail "makefile: built an ad-hoc deploy binary without spacesd-selfsign"
+else
+  expect "makefile: refuses ad-hoc deploy without spacesd-selfsign" 'spacesd-selfsign cert is missing' 'setup-codesign\.sh' '!clang'
 fi
 
 exit $bad
