@@ -2,6 +2,7 @@
 // sketchybar src/workspace.m).
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 #include <unistd.h>
 
 // Registers NSWorkspace observers. space_changed doubles as the public-API
@@ -22,5 +23,13 @@ pid_t workspace_pid_for_app(const char* name);
 // Cooperative AppKit activation of a running app. Only reliably honored once
 // the app is already the window-server front process (see cmd_app).
 bool workspace_activate_pid(pid_t pid);
+
+// Display bounds in top-left CoreGraphics/yabai coordinates for display_id.
+bool workspace_display_bounds(uint32_t display_id, double* x, double* y, double* w, double* h);
+
+// Theater-mode solid-black backdrop panel (below all normal windows, pinned to active Space).
+void* workspace_backdrop_create(uint32_t display_id, uint32_t* out_wid);
+void workspace_backdrop_resize(void* panel_ptr, uint32_t display_id);
+void workspace_backdrop_destroy(void* panel_ptr);
 
 

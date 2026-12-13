@@ -38,13 +38,14 @@ render() {
     printf '.blacklist [\n%s\n]\n\n' "$bl"
   fi
 
-  local focus_pinned send_pinned focus_mod send_mod maximize move_left move_right create_sp rename_sp destroy_sp restart_yabai
+  local focus_pinned send_pinned focus_mod send_mod maximize theater move_left move_right create_sp rename_sp destroy_sp restart_yabai
   {
     IFS= read -r focus_pinned
     IFS= read -r send_pinned
     IFS= read -r focus_mod
     IFS= read -r send_mod
     IFS= read -r maximize
+    IFS= read -r theater
     IFS= read -r move_left
     IFS= read -r move_right
     IFS= read -r create_sp
@@ -58,6 +59,7 @@ render() {
       (.focus_space_mod // ""),
       (.send_space_mod // ""),
       (.maximize // ""),
+      (.theater // ""),
       (.move_space_left // ""),
       (.move_space_right // ""),
       (.create_space // ""),
@@ -97,6 +99,7 @@ render() {
 
   printf '# ===== Windows & spaces =====\n'
   [[ -n "$maximize" ]] && printf '%s : ~/.config/yabai/maximize.sh\n' "$maximize"
+  [[ -n "$theater" ]] && printf '%s : %s -m theater\n' "$theater" "$SPACESD"
   [[ -n "$send_pinned" ]] && printf '%s : app=$(yabai -m query --windows --window | jq -r '\''.app'\''); yabai -m window --space 1; yabai -m space --focus 1; open -a "$app"\n' "$send_pinned"
   [[ -n "$move_left" ]] && printf '%s : %s -m move left\n' "$move_left" "$SPACESD"
   [[ -n "$move_right" ]] && printf '%s : %s -m move right\n' "$move_right" "$SPACESD"

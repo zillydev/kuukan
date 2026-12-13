@@ -15,10 +15,11 @@
 struct sp {
   uint64_t sid;
   char uuid[40];
-  int display; // arrangement index, 1-based
-  int mc;      // global mission-control index
+  int display;         // arrangement index, 1-based
+  uint32_t display_id; // CGDirectDisplayID
+  int mc;              // global mission-control index
   bool visible;
-  int pair;    // partner index in space table, or -1
+  int pair;            // partner index in space table, or -1
 };
 
 struct win {
@@ -47,6 +48,26 @@ struct destroy_plan {
 
 enum cli_mode { CLI_DAEMON = 0, CLI_CLIENT = 1, CLI_HELP = 2, CLI_ERR = 3 };
 
+struct rect {
+  double x, y, w, h;
+};
+
+struct theater_entry {
+  char uuid[40];
+  uint32_t wid;
+  bool has_saved_frame;
+  bool was_tiled;
+  struct rect saved_frame;
+  uint64_t settle_gen;
+  void* panel; // opaque NSPanel* (NULL in unit/replay tests)
+};
+
+enum theater_bar_mode {
+  THEATER_BAR_ALL_NORMAL = 0,
+  THEATER_BAR_PARTIAL = 1,
+  THEATER_BAR_ALL_THEATER = 2,
+};
+
 void buf_appendf(char* buf, size_t cap, size_t* off, const char* fmt, ...)
     __attribute__((format(printf, 4, 5)));
 void pair_spaces(struct sp* sp, int nsp, int ndisplays);
@@ -54,3 +75,12 @@ int find_new_space_in(const struct sp* sp, int nsp, char snapshot[][40], int sna
 int pick_destroy_neighbor(const struct sp* sp, int nsp, int p);
 struct destroy_plan plan_destroy(const struct sp* sp, int nsp, int p);
 enum cli_mode parse_cli_args(int argc, char* const* argv, bool* shadow);
+
+struct rect theater_usable_rect(struct rect disp, int bar_height);
+struct rect theater_center_rect(struct rect disp, int bar_height, double win_w, double win_h);
+int theater_find(const struct theater_entry* tbl, int n, const char* uuid);
+struct theater_entry* theater_add(struct theater_entry* tbl, int* n, int cap, const char* uuid);
+bool theater_remove(struct theater_entry* tbl, int* n, const char* uuid, struct theater_entry* out);
+enum theater_bar_mode theater_bar_plan(const struct sp* sp, int nsp, int ndisplays,
+                                       const struct theater_entry* tbl, int ntbl,
+                                       char* normal_csv, size_t csv_cap);

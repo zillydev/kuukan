@@ -20,6 +20,7 @@ A macOS desktop environment built around SketchyBar (Catppuccin Mocha), yabai, s
 - **Pinned apps** — configurable app buttons on the bar with Dock unread badges (default: Slack, Discord, Beeper) and hotkeys bring the app forward on space 1. Reach: click an app item or press its hotkey. Proof: scripts/proofs/bar-items.sh, scripts/proofs/pinned-app.sh
 - **Links on the active Space** — SpaceLink, chosen as the default web browser, opens each link in Edge (or another Chromium browser) on the Space you are on: a tab in that Space's window, or a new window when it has none, never switching Spaces. Reach: set `link_router.enabled` in `~/.config/kuukan/config.json`, run `make apply`, choose SpaceLink in System Settings → Desktop & Dock → Default web browser. Proof: scripts/proofs/link-router.sh → 2026-12-05-spacelink-design
 - **Window layout** — configurable layout (default floating) with gaps and a bar-sized top inset, pinned apps on space 1, alt-drag to move or resize, alt+f maximizes the focused window. Reach: alt+f, alt+drag. Proof: scripts/proofs/window-keys.sh
+- **Theater mode** — per-Space, per-display toggle that maximizes and centers the focused window below SketchyBar over a solid-black click-absorbing backdrop behind all windows, hiding every bar widget except spaces, the bar pinned apps, and the clock until toggled off. Reach: shift+alt+f (`hotkeys.theater`). Proof: scripts/proofs/theater-mode.sh → 2026-12-13-theater-mode-design
 
 ## Status
 

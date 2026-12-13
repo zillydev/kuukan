@@ -31,6 +31,10 @@ extern int g_nccm;
 extern struct badge g_badges[8];
 extern int g_nbadges;
 
+extern struct theater_entry g_theater[MAX_SPACES];
+extern int g_ntheater;
+extern uint64_t g_theater_gen;
+
 extern uint64_t g_gen;
 extern uint64_t g_app_gen;
 
@@ -61,3 +65,4 @@ void names_load_or_migrate(void);
 bool app_is_running(const char* app);
 const char* badge_for_app(const char* app);
 void refresh_badges(void);
+void theater_sync_spaces(void);

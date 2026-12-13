@@ -7,6 +7,7 @@ What changed in each release, written for people using kuukan. Build-time and in
 ## Unreleased
 
 ### Added
+- **Theater mode (`shift+alt+f`):** per-Space, per-display toggle that maximizes and centers the focused window below SketchyBar (accounting for aspect-ratio-locked players like `mpv`) over a solid-black backdrop behind all windows, while hiding every bar widget except the space strip, pinned app icons, and date/time until manually toggled off.
 - **Active-Space link routing (SpaceLink):** with `link_router.enabled` set in `config.json` and SpaceLink chosen as the default web browser, links open as a tab in that Space's Edge window (or a new Edge window when the Space has none) instead of switching Spaces.
 - **Single user config:** `~/.config/kuukan/config.json` (overlaid on `config.default.json`) configures pinned apps, hotkeys, bar widgets, todo lists, colours, link routing, and window manager settings, applied with `make apply`.
 - **Portable installation:** `make install` works from any clone path, creates the `spacesd-selfsign` signing certificate automatically, and renders `skhdrc` and the `spacesd` LaunchAgent plist without hardcoded paths.

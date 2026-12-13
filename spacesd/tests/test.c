@@ -77,7 +77,20 @@ static void test_yabai_json(void) {
   char* fx_win = read_fixture("tests/fixtures/yabai-window.json", &flen);
   assert(yabai_parse_window(fx_win, flen, &wid, &space, &pid));
   assert(wid == 4821 && space == 2 && pid == 9142);
+  struct yabai_win_info wi;
+  assert(yabai_parse_window_detail(fx_win, flen, &wi));
+  assert(wi.wid == 4821 && wi.space == 2 && wi.display == 1 && wi.pid == 9142);
+  assert(wi.has_frame && wi.x == 10.0 && wi.y == 49.0 && wi.w == 1492.0 && wi.h == 923.0);
+  assert(wi.is_floating && !wi.is_native_fullscreen);
   free(fx_win);
+
+  const char* tiled_win = "{\"id\":99,\"space\":4,\"display\":2,\"pid\":123,"
+                          "\"frame\":{\"x\":1520.5,\"y\":40.0,\"w\":800.0,\"h\":600.0},"
+                          "\"is-floating\":false,\"is-native-fullscreen\":true}";
+  assert(yabai_parse_window_detail(tiled_win, strlen(tiled_win), &wi));
+  assert(wi.wid == 99 && wi.space == 4 && wi.display == 2 && wi.pid == 123);
+  assert(wi.has_frame && wi.x == 1520.5 && wi.w == 800.0 && !wi.is_floating && wi.is_native_fullscreen);
+  assert(yabai_parse_window_detail("{\"id\":7,\"space\":2}", 18, &wi) && !wi.has_frame);
 
   size_t big_cap = 16384;
   char* big = malloc(big_cap);
@@ -220,6 +233,49 @@ static void test_model(void) {
   assert(parse_cli_args(2, a_typo, &shadow) == CLI_ERR);
   char* a_extra[] = {"spacesd", "--shadow", "extra"};
   assert(parse_cli_args(3, a_extra, &shadow) == CLI_ERR);
+
+  // Theater geometry: usable area below bar and aspect-ratio-clamped centering.
+  struct rect disp = {0.0, 0.0, 1512.0, 982.0};
+  struct rect u = theater_usable_rect(disp, 39);
+  assert(u.x == 0.0 && u.y == 39.0 && u.w == 1512.0 && u.h == 943.0);
+
+  struct rect c16_9 = theater_center_rect(disp, 39, 1512.0, 850.0);
+  assert(c16_9.x == 0.0 && c16_9.y == 86.0 && c16_9.w == 1512.0 && c16_9.h == 850.0);
+
+  struct rect c4_3 = theater_center_rect(disp, 39, 1257.0, 943.0);
+  assert(c4_3.x == 128.0 && c4_3.y == 39.0 && c4_3.w == 1257.0 && c4_3.h == 943.0);
+
+  struct rect disp2 = {1512.0, -200.0, 2560.0, 1440.0};
+  struct rect c2 = theater_center_rect(disp2, 39, 1920.0, 1080.0);
+  assert(c2.x == 1832.0 && c2.y == -1.0 && c2.w == 1920.0 && c2.h == 1080.0);
+
+  struct rect over = theater_center_rect(disp, 39, 2000.0, 1200.0);
+  assert(over.x == 0.0 && over.y == 39.0);
+
+  // Theater table add/find/remove and per-display bar plan.
+  struct theater_entry tbl[4];
+  int ntbl = 0;
+  struct theater_entry* te = theater_add(tbl, &ntbl, 4, "u2");
+  assert(te != NULL && ntbl == 1 && theater_find(tbl, ntbl, "u2") == 0);
+  assert(theater_add(tbl, &ntbl, 4, "u2") == te && ntbl == 1);
+  assert(theater_add(tbl, &ntbl, 4, "u4") != NULL && ntbl == 2);
+
+  char csv[32];
+  sp[1].visible = true; // d1 u2 visible (in theater)
+  sp[3].visible = true; // d2 u4 visible (in theater)
+  assert(theater_bar_plan(sp, 6, 2, tbl, ntbl, csv, sizeof(csv)) == THEATER_BAR_ALL_THEATER);
+  assert(csv[0] == '\0');
+
+  struct theater_entry removed;
+  assert(theater_remove(tbl, &ntbl, "u4", &removed) && strcmp(removed.uuid, "u4") == 0 && ntbl == 1);
+  assert(!theater_remove(tbl, &ntbl, "u4", NULL));
+  assert(theater_bar_plan(sp, 6, 2, tbl, ntbl, csv, sizeof(csv)) == THEATER_BAR_PARTIAL);
+  assert(strcmp(csv, "2") == 0);
+
+  sp[1].visible = false;
+  sp[2].visible = true; // d1 switched to u3 (not in theater)
+  assert(theater_bar_plan(sp, 6, 2, tbl, ntbl, csv, sizeof(csv)) == THEATER_BAR_ALL_NORMAL);
+  assert(strcmp(csv, "all") == 0);
 }
 
 static void test_ccm(void) {
@@ -298,13 +354,17 @@ static void test_config(void) {
   assert(strcmp(cfg.papps[0].app, "Slack") == 0 && strcmp(cfg.papps[0].item, "app.Slack") == 0);
   assert(strcmp(cfg.ccm_path, "/Users/test/.config/claude-code-manager/session-status.json") == 0);
   assert(strcmp(cfg.colors.sel_bg, COL_SEL_BG) == 0);
+  assert(cfg.bar_height == 39 && cfg.w_battery && cfg.w_volume && cfg.w_cpu_ram && cfg.w_theme && cfg.w_media);
+  assert(cfg.ntodos == 2 && strcmp(cfg.todos[0], "todo.personal") == 0 && strcmp(cfg.todos[1], "todo.work") == 0);
 
   char tmpl[] = "/tmp/spacesd_test_cfg_XXXXXX";
   int fd = mkstemp(tmpl);
   assert(fd >= 0);
   FILE* f = fdopen(fd, "w");
   assert(f != NULL);
-  fprintf(f, "{\"bar\":{\"colors\":{\"mauve\":\"0xff112233\",\"text\":\"0xff445566\"}},"
+  fprintf(f, "{\"bar\":{\"height\":44,\"colors\":{\"mauve\":\"0xff112233\",\"text\":\"0xff445566\"}},"
+             "\"widgets\":{\"battery\":{\"enabled\":false},\"media\":{\"enabled\":false},"
+             "\"todos\":[{\"id\":\"todo.inbox\",\"file\":\"~/inbox.md\"}]},"
              "\"pinned_apps\":["
              "{\"id\":\"Mail\",\"app\":\"Apple Mail\",\"bar\":true},"
              "{\"id\":\"Notes\",\"app\":\"Notes\",\"bar\":false}"
@@ -312,6 +372,8 @@ static void test_config(void) {
              "\"session_status_file\":\"~/custom/status.json\"}");
   fclose(f);
   assert(config_apply_file(&cfg, tmpl, "/Users/test"));
+  assert(cfg.bar_height == 44 && !cfg.w_battery && cfg.w_volume && !cfg.w_media);
+  assert(cfg.ntodos == 1 && strcmp(cfg.todos[0], "todo.inbox") == 0);
   assert(cfg.npapps == 1);
   assert(strcmp(cfg.papps[0].app, "Apple Mail") == 0 && strcmp(cfg.papps[0].item, "app.Mail") == 0);
   assert(strcmp(cfg.ccm_path, "/Users/test/custom/status.json") == 0);
@@ -340,6 +402,12 @@ static void test_config(void) {
   memset(&from_file, 0, sizeof(from_file));
   from_file.colors = color_palette_default();
   assert(config_apply_file(&from_file, "../config.default.json", "/Users/test"));
+  assert(from_file.bar_height == def.bar_height);
+  assert(from_file.w_battery == def.w_battery && from_file.w_volume == def.w_volume);
+  assert(from_file.w_cpu_ram == def.w_cpu_ram && from_file.w_theme == def.w_theme && from_file.w_media == def.w_media);
+  assert(from_file.ntodos == def.ntodos);
+  for (int i = 0; i < def.ntodos; i++)
+    assert(strcmp(from_file.todos[i], def.todos[i]) == 0);
   assert(from_file.npapps == def.npapps);
   for (int i = 0; i < def.npapps; i++) {
     assert(strcmp(from_file.papps[i].app, def.papps[i].app) == 0);

@@ -49,6 +49,10 @@ int g_nccm = 0;
 struct badge g_badges[8];
 int g_nbadges = 0;
 
+struct theater_entry g_theater[MAX_SPACES];
+int g_ntheater = 0;
+uint64_t g_theater_gen = 0;
+
 uint64_t g_gen = 0;
 uint64_t g_app_gen = 0;
 
@@ -238,6 +242,8 @@ static void world_reset(const char* pairs_file) {
   g_nnames = 0;
   g_nccm = 0;
   g_nbadges = 0;
+  g_ntheater = 0;
+  g_theater_gen = 0;
   g_gen = 0;
   v_active_sid = 0;
   v_next_sid = 100;
@@ -325,6 +331,17 @@ void names_load_or_migrate(void) {}
 bool app_is_running(const char* app) { (void)app; return false; }
 const char* badge_for_app(const char* app) { (void)app; return ""; }
 void refresh_badges(void) {}
+void theater_sync_spaces(void) {
+  int i = 0;
+  while (i < g_ntheater) {
+    if (sp_by_uuid(g_theater[i].uuid) < 0) {
+      for (int k = i; k + 1 < g_ntheater; k++) g_theater[k] = g_theater[k + 1];
+      g_ntheater--;
+      continue;
+    }
+    i++;
+  }
+}
 
 uint64_t SLSGetActiveSpace(int cid) { (void)cid; return v_active_sid; }
 int sls_dock_badges(struct dock_badge* out, int max) { (void)out; (void)max; return 0; }
@@ -606,6 +623,88 @@ static void test_orphan_mirror_sweep(const char* pairs_file) {
   printf("ok    replay: orphan D2 sweep destroys empty orphan and keeps occupied space\n");
 }
 
+static void test_theater_bar_single_and_dual_display(const char* pairs_file) {
+  // Single display: theater hides non-essential widgets, restores on space switch, recovers on bar fail.
+  world_reset(pairs_file);
+  g_ndisplays = 1;
+  mirror_init_displays(1);
+  world_add_space(1, "p1", false);
+  world_add_space(1, "g1", true);
+  world_add_space(1, "g2", false);
+  v_active_sid = g_sp[sp_by_uuid("g1")].sid;
+  render(true);
+  assert(!bar_flushed_contains("status_bracket")); // normal startup does not spam widget updates
+
+  bar_record_clear();
+  assert(theater_add(g_theater, &g_ntheater, MAX_SPACES, "g1") != NULL);
+  render(false);
+  assert(v_nbar_flushed == 1);
+  assert(bar_flushed_contains("--set battery drawing=off popup.drawing=off"));
+  assert(bar_flushed_contains("--set status_bracket drawing=off"));
+  assert(bar_flushed_contains("--set cpu_bracket drawing=off"));
+  assert(bar_flushed_contains("--set theme drawing=off"));
+  assert(bar_flushed_contains("--set todo.personal drawing=off popup.drawing=off"));
+  assert(bar_flushed_contains("--set todo.work drawing=off popup.drawing=off"));
+  assert(bar_flushed_contains("--set media.anchor updates=off drawing=off popup.drawing=off"));
+  assert(!bar_flushed_contains("--set clock "));
+  assert(!bar_flushed_contains("apps_bracket"));
+  assert(!bar_flushed_contains("spacer.2"));
+
+  // Switch to g2 -> full bar immediately restored; g1 stays in theater table.
+  bar_record_clear();
+  world_set_visible(1, "g2");
+  v_active_sid = g_sp[sp_by_uuid("g2")].sid;
+  sync_now();
+  assert(g_ntheater == 1);
+  assert(bar_flushed_contains("--set status_bracket display=all drawing=on"));
+  assert(bar_flushed_contains("--set media.anchor display=all updates=on"));
+
+  // Switch back to g1 -> minimal bar returns.
+  bar_record_clear();
+  world_set_visible(1, "g1");
+  v_active_sid = g_sp[sp_by_uuid("g1")].sid;
+  sync_now();
+  assert(bar_flushed_contains("--set status_bracket drawing=off"));
+
+  // Bar failure while exiting theater recovers on the 1000ms retry.
+  bar_record_clear();
+  v_bar_fail = true;
+  assert(theater_remove(g_theater, &g_ntheater, "g1", NULL));
+  render(false);
+  assert(v_nbar_flushed == 0);
+  v_bar_fail = false;
+  clock_advance(1000);
+  assert(v_nbar_flushed == 1);
+  assert(bar_flushed_contains("--set status_bracket display=all drawing=on"));
+
+  // Dual display: theater on D1 only scopes widgets to display=2; destroying g1 prunes theater and restores all.
+  world_reset(pairs_file);
+  g_ndisplays = 2;
+  mirror_init_displays(2);
+  world_add_space(1, "p1", false);
+  world_add_space(1, "g1", true);
+  world_add_space(1, "g2", false);
+  world_add_space(2, "m1", true);
+  world_add_space(2, "m2", false);
+  v_active_sid = g_sp[sp_by_uuid("g1")].sid;
+  render(true);
+
+  bar_record_clear();
+  assert(theater_add(g_theater, &g_ntheater, MAX_SPACES, "g1") != NULL);
+  render(false);
+  assert(bar_flushed_contains("--set status_bracket display=2 drawing=on"));
+  assert(bar_flushed_contains("--set media.anchor display=2 updates=on popup.drawing=off"));
+
+  bar_record_clear();
+  char err[64] = "";
+  destroy_space(sp_by_uuid("g1"), err, sizeof(err));
+  world_set_visible(1, "g2");
+  sync_now();
+  assert(g_ntheater == 0);
+  assert(bar_flushed_contains("--set status_bracket display=all drawing=on"));
+  printf("ok    replay: theater bar visibility across space switch, recovery, dual display, and destroy\n");
+}
+
 int main(void) {
   char tmpl[] = "/tmp/spacesd_replay_pairs_XXXXXX";
   int fd = mkstemp(tmpl);
@@ -618,6 +717,7 @@ int main(void) {
   test_display_flap_debounce_and_reconcile(tmpl);
   test_display_disconnect_and_deferred_retry(tmpl);
   test_orphan_mirror_sweep(tmpl);
+  test_theater_bar_single_and_dual_display(tmpl);
 
   clock_clear();
   unlink(tmpl);

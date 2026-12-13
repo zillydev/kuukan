@@ -38,6 +38,7 @@ shift + alt - 0 : ~/.config/kuukan/spacesd/bin/spacesd -m send 11
 
 # ===== Windows & spaces =====
 alt - f : ~/.config/yabai/maximize.sh
+shift + alt - f : ~/.config/kuukan/spacesd/bin/spacesd -m theater
 shift + alt - g : app=$(yabai -m query --windows --window | jq -r '.app'); yabai -m window --space 1; yabai -m space --focus 1; open -a "$app"
 shift + alt - h : ~/.config/kuukan/spacesd/bin/spacesd -m move left
 shift + alt - l : ~/.config/kuukan/spacesd/bin/spacesd -m move right

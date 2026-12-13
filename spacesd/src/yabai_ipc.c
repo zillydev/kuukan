@@ -212,33 +212,70 @@ bool yabai_parse_space_uuid(const char* js, size_t len, char* out, size_t outsz)
   return found;
 }
 
-bool yabai_parse_window(const char* js, size_t len, uint32_t* wid, int* space, pid_t* pid) {
-  if (!js || len == 0) return false;
+static bool tok_prim_eq(const char* js, const jsmntok_t* t, const char* s) {
+  int n = t->end - t->start;
+  return t->type == JSMN_PRIMITIVE && n >= 0 && (int)strlen(s) == n
+         && strncmp(js + t->start, s, (size_t)n) == 0;
+}
+
+bool yabai_parse_window_detail(const char* js, size_t len, struct yabai_win_info* out) {
+  if (!js || len == 0 || !out) return false;
+  memset(out, 0, sizeof(*out));
+  out->space = -1;
+  out->display = -1;
   jsmntok_t* tok = malloc(YABAI_JSON_MAX_TOK * sizeof(jsmntok_t));
   if (!tok) return false;
   jsmn_parser p;
   jsmn_init(&p);
   int ntok = jsmn_parse(&p, js, len, tok, YABAI_JSON_MAX_TOK);
-  long id_val = -1, sp_val = -1, pid_val = 0;
+  long id_val = -1;
   if (ntok >= 1 && tok[0].type == JSMN_OBJECT) {
     int i = 1;
     for (int k = 0; k < tok[0].size && i + 1 < ntok; k++) {
       int key = i, val = i + 1;
       i = tok_skip(tok, ntok, val);
+      if (tok_eq(js, &tok[key], "frame") && tok[val].type == JSMN_OBJECT) {
+        int fi = val + 1;
+        int got = 0;
+        for (int fk = 0; fk < tok[val].size && fi + 1 < ntok; fk++) {
+          int fkey = fi, fval = fi + 1;
+          fi = tok_skip(tok, ntok, fval);
+          if (tok[fval].type != JSMN_PRIMITIVE) continue;
+          if (tok_eq(js, &tok[fkey], "x"))      { out->x = strtod(js + tok[fval].start, NULL); got |= 1; }
+          else if (tok_eq(js, &tok[fkey], "y")) { out->y = strtod(js + tok[fval].start, NULL); got |= 2; }
+          else if (tok_eq(js, &tok[fkey], "w")) { out->w = strtod(js + tok[fval].start, NULL); got |= 4; }
+          else if (tok_eq(js, &tok[fkey], "h")) { out->h = strtod(js + tok[fval].start, NULL); got |= 8; }
+        }
+        out->has_frame = (got == 0xf);
+        continue;
+      }
       if (tok[val].type != JSMN_PRIMITIVE) continue;
       if (tok_eq(js, &tok[key], "id"))
         id_val = strtol(js + tok[val].start, NULL, 10);
       else if (tok_eq(js, &tok[key], "space"))
-        sp_val = strtol(js + tok[val].start, NULL, 10);
+        out->space = (int)strtol(js + tok[val].start, NULL, 10);
+      else if (tok_eq(js, &tok[key], "display"))
+        out->display = (int)strtol(js + tok[val].start, NULL, 10);
       else if (tok_eq(js, &tok[key], "pid"))
-        pid_val = strtol(js + tok[val].start, NULL, 10);
+        out->pid = (pid_t)strtol(js + tok[val].start, NULL, 10);
+      else if (tok_eq(js, &tok[key], "is-floating"))
+        out->is_floating = tok_prim_eq(js, &tok[val], "true");
+      else if (tok_eq(js, &tok[key], "is-native-fullscreen"))
+        out->is_native_fullscreen = tok_prim_eq(js, &tok[val], "true");
     }
   }
   free(tok);
   if (id_val <= 0) return false;
-  if (wid) *wid = (uint32_t)id_val;
-  if (space) *space = (int)sp_val;
-  if (pid) *pid = (pid_t)pid_val;
+  out->wid = (uint32_t)id_val;
+  return true;
+}
+
+bool yabai_parse_window(const char* js, size_t len, uint32_t* wid, int* space, pid_t* pid) {
+  struct yabai_win_info info;
+  if (!yabai_parse_window_detail(js, len, &info)) return false;
+  if (wid) *wid = info.wid;
+  if (space) *space = info.space;
+  if (pid) *pid = info.pid;
   return true;
 }
 

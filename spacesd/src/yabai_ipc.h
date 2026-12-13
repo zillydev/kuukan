@@ -18,7 +18,19 @@ bool yabai_sa_window_order(uint32_t wid, int32_t order, uint32_t rel_wid);
 bool yabai_query(char* out, size_t outsz, int argc, const char** argv);
 int yabai_display_count(void);
 
+struct yabai_win_info {
+  uint32_t wid;
+  int space;
+  int display;
+  pid_t pid;
+  double x, y, w, h;
+  bool has_frame;
+  bool is_floating;
+  bool is_native_fullscreen;
+};
+
 // Pure JSON parsers for yabai query replies (jsmn-backed).
 int yabai_parse_display_count(const char* js, size_t len);
 bool yabai_parse_space_uuid(const char* js, size_t len, char* out, size_t outsz);
 bool yabai_parse_window(const char* js, size_t len, uint32_t* wid, int* space, pid_t* pid);
+bool yabai_parse_window_detail(const char* js, size_t len, struct yabai_win_info* out);

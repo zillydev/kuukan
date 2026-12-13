@@ -6,6 +6,7 @@
 #include "workspace.h"
 #include "yabai_ipc.h"
 #include <dispatch/dispatch.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -333,23 +334,138 @@ static void cmd_send(int mc, char* reply, size_t rsz) {
            dest == p ? "" : " (mirror)");
 }
 
+static bool query_window_by_id(uint32_t wid, struct yabai_win_info* out) {
+  char buf[8192];
+  if (wid == 0) {
+    const char* qv[] = {"query", "--windows", "--window"};
+    if (!yabai_query(buf, sizeof(buf), 3, qv)) return false;
+  } else {
+    char wbuf[16];
+    snprintf(wbuf, sizeof(wbuf), "%u", wid);
+    const char* qv[] = {"query", "--windows", "--window", wbuf};
+    if (!yabai_query(buf, sizeof(buf), 4, qv)) return false;
+  }
+  return yabai_parse_window_detail(buf, strlen(buf), out);
+}
+
+static void theater_recenter_window(uint32_t wid, struct rect disp) {
+  struct yabai_win_info wi;
+  if (!query_window_by_id(wid, &wi) || !wi.has_frame) return;
+  struct rect c = theater_center_rect(disp, g_cfg.bar_height, wi.w, wi.h);
+  if (fabs(wi.x - c.x) >= 1.0 || fabs(wi.y - c.y) >= 1.0) {
+    char err[128] = "";
+    yabai_cmdf(err, sizeof(err), "window %u --move abs:%d:%d", wid, (int)c.x, (int)c.y);
+  }
+}
+
+static void cmd_theater(char* reply, size_t rsz) {
+  rebuild_spaces();
+  uint64_t active = SLSGetActiveSpace(g_cid);
+  int si = sp_by_sid(active);
+  if (si < 0) { snprintf(reply, rsz, "err: no active space"); return; }
+
+  char sp_uuid[40];
+  memcpy(sp_uuid, g_sp[si].uuid, sizeof(sp_uuid));
+  int sp_mc = g_sp[si].mc;
+  int disp_idx = g_sp[si].display;
+  uint32_t disp_id = g_sp[si].display_id;
+  char err[128] = "";
+
+  if (theater_find(g_theater, g_ntheater, sp_uuid) >= 0) {
+    struct theater_entry ent;
+    theater_remove(g_theater, &g_ntheater, sp_uuid, &ent);
+    workspace_backdrop_destroy(ent.panel);
+    if (ent.wid != 0 && ent.has_saved_frame) {
+      struct yabai_win_info cur;
+      if (query_window_by_id(ent.wid, &cur) && cur.space == sp_mc) {
+        yabai_cmdf(err, sizeof(err), "window %u --move abs:%d:%d",
+                   ent.wid, (int)round(ent.saved_frame.x), (int)round(ent.saved_frame.y));
+        yabai_cmdf(err, sizeof(err), "window %u --resize abs:%d:%d",
+                   ent.wid, (int)round(ent.saved_frame.w), (int)round(ent.saved_frame.h));
+        if (ent.was_tiled)
+          yabai_cmdf(err, sizeof(err), "window %u --toggle float", ent.wid);
+      }
+    }
+    render(false);
+    logln("theater: off mc=%d d%d %.8s wid=%u", sp_mc, disp_idx, sp_uuid, ent.wid);
+    snprintf(reply, rsz, "ok: theater off mc=%d", sp_mc);
+    return;
+  }
+
+  struct rect disp = {0};
+  if (!workspace_display_bounds(disp_id, &disp.x, &disp.y, &disp.w, &disp.h)) {
+    snprintf(reply, rsz, "err: display bounds unavailable");
+    return;
+  }
+
+  struct theater_entry* ent = theater_add(g_theater, &g_ntheater, MAX_SPACES, sp_uuid);
+  if (!ent) { snprintf(reply, rsz, "err: theater table full"); return; }
+  uint64_t sgen = ++g_theater_gen;
+  ent->settle_gen = sgen;
+
+  struct yabai_win_info wi;
+  if (query_window_by_id(0, &wi) && wi.space == sp_mc
+      && !wi.is_native_fullscreen && wi.has_frame) {
+    ent->wid = wi.wid;
+    ent->has_saved_frame = true;
+    ent->saved_frame = (struct rect){wi.x, wi.y, wi.w, wi.h};
+    ent->was_tiled = !wi.is_floating;
+    if (ent->was_tiled)
+      yabai_cmdf(err, sizeof(err), "window %u --toggle float", wi.wid);
+
+    // Move to the usable origin before resizing so macOS does not clamp against screen edges.
+    struct rect usable = theater_usable_rect(disp, g_cfg.bar_height);
+    yabai_cmdf(err, sizeof(err), "window %u --move abs:%d:%d",
+               wi.wid, (int)usable.x, (int)usable.y);
+    yabai_cmdf(err, sizeof(err), "window %u --resize abs:%d:%d",
+               wi.wid, (int)usable.w, (int)usable.h);
+    theater_recenter_window(wi.wid, disp);
+
+    // Second pass catches asynchronous aspect-ratio snaps (e.g. mpv).
+    struct { char u[40]; } target;
+    memcpy(target.u, sp_uuid, sizeof(target.u));
+    uint32_t twid = wi.wid;
+    spacesd_after_ms(120, ^{
+      int idx = theater_find(g_theater, g_ntheater, target.u);
+      if (idx < 0 || g_theater[idx].settle_gen != sgen || g_theater[idx].wid != twid)
+        return;
+      int s = sp_by_uuid(target.u);
+      if (s < 0) return;
+      struct rect d = {0};
+      if (!workspace_display_bounds(g_sp[s].display_id, &d.x, &d.y, &d.w, &d.h)) return;
+      struct yabai_win_info cur;
+      if (query_window_by_id(twid, &cur) && cur.space == g_sp[s].mc)
+        theater_recenter_window(twid, d);
+    });
+  }
+
+  uint32_t bwid = 0;
+  ent->panel = workspace_backdrop_create(disp_id, &bwid);
+  if (bwid > 0) yabai_sa_window_to_space(g_sp[si].sid, bwid);
+  render(false);
+  logln("theater: on mc=%d d%d %.8s wid=%u backdrop=%u", sp_mc, disp_idx, sp_uuid, ent->wid, bwid);
+  snprintf(reply, rsz, "ok: theater on mc=%d wid=%u", sp_mc, ent->wid);
+}
+
 static void cmd_status(char* reply, size_t rsz) {
   if (rsz == 0) return;
   reply[0] = '\0';
   size_t off = 0;
   buf_appendf(reply, rsz, &off,
-              "displays=%d spaces=%d windows=%d ccm=%d gen=%llu shadow=%d ax=%d\n",
-              g_ndisplays, g_nsp, g_nwin, g_nccm,
+              "displays=%d spaces=%d windows=%d ccm=%d theater=%d gen=%llu shadow=%d ax=%d\n",
+              g_ndisplays, g_nsp, g_nwin, g_nccm, g_ntheater,
               (unsigned long long)g_gen, g_shadow, sls_ax_trusted() ? 1 : 0);
   for (int i = 0; i < g_nsp && off + 160 < rsz; i++) {
     struct sp* s = &g_sp[i];
     const char* nm = NULL;
     if (s->display == 1) nm = name_for_uuid(s->uuid);
     else if (s->pair >= 0) nm = name_for_uuid(g_sp[s->pair].uuid);
+    bool th = theater_find(g_theater, g_ntheater, s->uuid) >= 0;
     buf_appendf(reply, rsz, &off,
-                "mc=%-2d d%d sid=%-5llu vis=%d pair=%-2d %s %s\n",
+                "mc=%-2d d%d sid=%-5llu vis=%d pair=%-2d %s %s%s\n",
                 s->mc, s->display, (unsigned long long)s->sid, s->visible,
-                s->pair >= 0 ? g_sp[s->pair].mc : -1, s->uuid, nm ? nm : "");
+                s->pair >= 0 ? g_sp[s->pair].mc : -1, s->uuid, nm ? nm : "",
+                th ? (nm && *nm ? " [theater]" : "[theater]") : "");
   }
 }
 
@@ -373,6 +489,8 @@ void handle_command(int argc, char** argv, char* reply, size_t rsz) {
     cmd_move(argv[1], reply, rsz);
   else if (strcmp(argv[0], "rename") == 0 && argc >= 2)
     cmd_rename(argv[1], reply, rsz);
+  else if (strcmp(argv[0], "theater") == 0)
+    cmd_theater(reply, rsz);
   else if (strcmp(argv[0], "repaint") == 0) {
     config_load(&g_cfg, getenv("HOME"));
     full_resync("repaint");

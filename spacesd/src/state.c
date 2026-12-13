@@ -3,6 +3,7 @@
 #include "workspace.h"
 #include "yabai_ipc.h"
 #include "papp.h"
+#include <ColorSync/ColorSync.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +34,10 @@ int g_nccm = 0;
 
 struct badge g_badges[8];
 int g_nbadges = 0;
+
+struct theater_entry g_theater[MAX_SPACES];
+int g_ntheater = 0;
+uint64_t g_theater_gen = 0;
 
 uint64_t g_gen = 0;
 uint64_t g_app_gen = 0;
@@ -86,6 +91,18 @@ int active_primary(void) {
   return i;
 }
 
+// Same UUID->CGDirectDisplayID resolution as yabai display_manager.c.
+static uint32_t display_id_from_ident(CFStringRef ident) {
+  if (!ident) return CGMainDisplayID();
+  if (CFStringCompare(ident, CFSTR("Main"), 0) == kCFCompareEqualTo)
+    return CGMainDisplayID();
+  CFUUIDRef uuid = CFUUIDCreateFromString(NULL, ident);
+  if (!uuid) return CGMainDisplayID();
+  CGDirectDisplayID did = CGDisplayGetDisplayIDFromUUID(uuid);
+  CFRelease(uuid);
+  return did ? (uint32_t)did : CGMainDisplayID();
+}
+
 // SLSCopyManagedDisplaySpaces returns per-display dicts in arrangement order.
 bool rebuild_spaces(void) {
   CFArrayRef displays = SLSCopyManagedDisplaySpaces(g_cid);
@@ -96,6 +113,7 @@ bool rebuild_spaces(void) {
   for (int d = 0; d < ndisp; d++) {
     CFDictionaryRef disp = CFArrayGetValueAtIndex(displays, d);
     CFStringRef ident = CFDictionaryGetValue(disp, CFSTR("Display Identifier"));
+    uint32_t did = display_id_from_ident(ident);
     uint64_t cur = ident ? SLSManagedDisplayGetCurrentSpace(g_cid, ident) : 0;
     CFArrayRef spaces = CFDictionaryGetValue(disp, CFSTR("Spaces"));
     if (!spaces) continue;
@@ -110,6 +128,7 @@ bool rebuild_spaces(void) {
       memset(e, 0, sizeof(*e));
       e->sid = sid;
       e->display = d + 1;
+      e->display_id = did;
       e->mc = ++mc;
       e->visible = (sid == cur);
       e->pair = -1;
@@ -132,6 +151,7 @@ bool rebuild_spaces(void) {
 
 // Per-space window sweep matching sketchybar app_windows.c:177-222.
 void rebuild_windows(void) {
+  pid_t self_pid = getpid();
   int nwin = 0;
   for (int i = 0; i < g_nsp && nwin < MAX_WINDOWS; i++) {
     uint64_t sid = g_sp[i].sid;
@@ -155,6 +175,7 @@ void rebuild_windows(void) {
               pid_t pid = 0;
               SLSGetWindowOwner(g_cid, wid, &wcid);
               SLSConnectionGetPID(wcid, &pid);
+              if (pid == self_pid) continue;
               struct win* w = &g_win[nwin++];
               w->wid = wid;
               w->sid = sid;
@@ -358,4 +379,20 @@ void refresh_badges(void) {
   }
   memcpy(g_badges, next, sizeof(next[0]) * (size_t)n);
   g_nbadges = n;
+}
+
+void theater_sync_spaces(void) {
+  int i = 0;
+  while (i < g_ntheater) {
+    int si = sp_by_uuid(g_theater[i].uuid);
+    if (si < 0) {
+      logln("theater: pruning destroyed space %.8s", g_theater[i].uuid);
+      workspace_backdrop_destroy(g_theater[i].panel);
+      for (int k = i; k + 1 < g_ntheater; k++) g_theater[k] = g_theater[k + 1];
+      g_ntheater--;
+      continue;
+    }
+    workspace_backdrop_resize(g_theater[i].panel, g_sp[si].display_id);
+    i++;
+  }
 }

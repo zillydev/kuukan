@@ -104,3 +104,90 @@ char* workspace_copy_app_name(pid_t pid) {
     return name ? strdup(name) : NULL;
   }
 }
+
+@interface TheaterBackdropPanel : NSPanel
+@end
+
+@implementation TheaterBackdropPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+- (void)mouseDown:(NSEvent*)event { (void)event; [self orderBack:nil]; }
+- (void)rightMouseDown:(NSEvent*)event { (void)event; [self orderBack:nil]; }
+- (void)otherMouseDown:(NSEvent*)event { (void)event; [self orderBack:nil]; }
+@end
+
+static NSRect screen_frame_for_display(uint32_t display_id) {
+  CGDirectDisplayID did = display_id ? (CGDirectDisplayID)display_id : CGMainDisplayID();
+  for (NSScreen* s in [NSScreen screens]) {
+    NSNumber* num = [s.deviceDescription objectForKey:@"NSScreenNumber"];
+    if (num && [num unsignedIntValue] == did) return s.frame;
+  }
+  CGRect cg = CGDisplayBounds(did);
+  CGRect main_cg = CGDisplayBounds(CGMainDisplayID());
+  return NSMakeRect(cg.origin.x,
+                    main_cg.size.height - (cg.origin.y + cg.size.height),
+                    cg.size.width, cg.size.height);
+}
+
+bool workspace_display_bounds(uint32_t display_id, double* x, double* y, double* w, double* h) {
+  CGDirectDisplayID did = display_id ? (CGDirectDisplayID)display_id : CGMainDisplayID();
+  CGRect r = CGDisplayBounds(did);
+  if (r.size.width <= 0 || r.size.height <= 0) return false;
+  if (x) *x = r.origin.x;
+  if (y) *y = r.origin.y;
+  if (w) *w = r.size.width;
+  if (h) *h = r.size.height;
+  return true;
+}
+
+void* workspace_backdrop_create(uint32_t display_id, uint32_t* out_wid) {
+  @autoreleasepool {
+    static bool policy_set = false;
+    if (!policy_set) {
+      [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+      policy_set = true;
+    }
+    NSRect frame = screen_frame_for_display(display_id);
+    TheaterBackdropPanel* panel = [[TheaterBackdropPanel alloc]
+        initWithContentRect:frame
+                  styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
+    if (!panel) return NULL;
+    // Level below normal windows (layer -1) keeps every user window and SketchyBar above the
+    // backdrop while still covering wallpaper/desktop icons and staying pinned to a single Space.
+    panel.level = NSNormalWindowLevel - 1;
+    panel.backgroundColor = [NSColor blackColor];
+    panel.opaque = YES;
+    panel.alphaValue = 1.0;
+    panel.hasShadow = NO;
+    panel.ignoresMouseEvents = NO;
+    panel.hidesOnDeactivate = NO;
+    panel.releasedWhenClosed = NO;
+    panel.collectionBehavior = NSWindowCollectionBehaviorIgnoresCycle
+                             | NSWindowCollectionBehaviorTransient;
+    [panel setFrame:frame display:YES];
+    [panel orderBack:nil];
+    if (out_wid) *out_wid = (uint32_t)panel.windowNumber;
+    return (__bridge_retained void*)panel;
+  }
+}
+
+void workspace_backdrop_resize(void* panel_ptr, uint32_t display_id) {
+  if (!panel_ptr) return;
+  @autoreleasepool {
+    TheaterBackdropPanel* panel = (__bridge TheaterBackdropPanel*)panel_ptr;
+    NSRect want = screen_frame_for_display(display_id);
+    if (!NSEqualRects(panel.frame, want))
+      [panel setFrame:want display:YES];
+  }
+}
+
+void workspace_backdrop_destroy(void* panel_ptr) {
+  if (!panel_ptr) return;
+  @autoreleasepool {
+    TheaterBackdropPanel* panel = (__bridge_transfer TheaterBackdropPanel*)panel_ptr;
+    [panel orderOut:nil];
+    [panel close];
+  }
+}

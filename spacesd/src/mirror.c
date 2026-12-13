@@ -120,6 +120,7 @@ void mirrors_persist(void) {
 
 void sync_now(void) {
   if (!rebuild_spaces()) return;
+  theater_sync_spaces();
   logln("sync");
   uint64_t vis[8] = {0};
   for (int d = 1; d <= g_ndisplays && d < 8; d++) {
@@ -152,6 +153,7 @@ void schedule_sync(void) {
 void full_resync(const char* why) {
   logln("full resync (%s)", why);
   rebuild_spaces();
+  theater_sync_spaces();
   rebuild_windows();
   g_nccm = ccm_load(g_ccm_path, g_ccm, MAX_CCM);
   refresh_badges();

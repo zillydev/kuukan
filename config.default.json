@@ -60,6 +60,7 @@
     "focus_space_mod": "alt",
     "send_space_mod": "shift + alt",
     "maximize": "alt - f",
+    "theater": "shift + alt - f",
     "move_space_left": "shift + alt - h",
     "move_space_right": "shift + alt - l",
     "create_space": "alt - n",

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 
 #define MAX_PAPPS 16
+#define MAX_TODOS 16
 
 struct papp_cfg {
   char app[64];
@@ -15,6 +16,14 @@ struct kuukan_config {
   int npapps;
   char ccm_path[512];
   struct color_palette colors;
+  int bar_height;
+  bool w_battery;
+  bool w_volume;
+  bool w_cpu_ram;
+  bool w_theme;
+  bool w_media;
+  char todos[MAX_TODOS][64];
+  int ntodos;
 };
 
 void config_init_defaults(struct kuukan_config* cfg, const char* home);

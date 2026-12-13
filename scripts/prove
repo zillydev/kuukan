@@ -44,6 +44,7 @@ fi
 
 # What a proof may leave behind and a service restart keeps: windows, extra spaces, user config, and SpaceLink state.
 RESET='pkill -x TextEdit 2>/dev/null
+pkill -x Calculator 2>/dev/null
 pkill -x "Microsoft Edge" 2>/dev/null
 pkill -f "http.server 8765" 2>/dev/null
 yabai -m signal --remove sl-trace 2>/dev/null

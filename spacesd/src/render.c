@@ -94,8 +94,79 @@ void papp_timer_start(void) {
 struct item_state { bool valid; char label[128]; char bg[12]; char fg[12]; };
 static struct item_state g_last[ITEM_MAX_MC + 1];
 
+static bool g_tb_synced = true;
+static enum theater_bar_mode g_tb_mode = THEATER_BAR_ALL_NORMAL;
+static char g_tb_csv[64] = "all";
+
+static void emit_hideable_item(const char* name, bool has_popup,
+                               enum theater_bar_mode mode, const char* csv) {
+  bar_msg_argf("--set");
+  bar_msg_argf("%s", name);
+  if (mode == THEATER_BAR_ALL_THEATER) {
+    bar_msg_argf("drawing=off");
+    if (has_popup) bar_msg_argf("popup.drawing=off");
+  } else if (mode == THEATER_BAR_PARTIAL) {
+    bar_msg_argf("display=%s", csv);
+    bar_msg_argf("drawing=on");
+    if (has_popup) bar_msg_argf("popup.drawing=off");
+  } else {
+    bar_msg_argf("display=all");
+    bar_msg_argf("drawing=on");
+  }
+}
+
+static void emit_theater_bar_items(enum theater_bar_mode mode, const char* csv) {
+  if (g_cfg.w_battery || g_cfg.w_volume) {
+    emit_hideable_item("spacer.1", false, mode, csv);
+    if (g_cfg.w_battery) emit_hideable_item("battery", true, mode, csv);
+    if (g_cfg.w_volume)  emit_hideable_item("volume", !g_cfg.w_battery, mode, csv);
+    emit_hideable_item("status_bracket", false, mode, csv);
+  }
+  if (g_cfg.w_cpu_ram) {
+    emit_hideable_item("spacer.cpu_right", false, mode, csv);
+    emit_hideable_item("cpu_label", false, mode, csv);
+    emit_hideable_item("cpu_percent", false, mode, csv);
+    emit_hideable_item("ram_label", false, mode, csv);
+    emit_hideable_item("ram_percent", false, mode, csv);
+    emit_hideable_item("cpu_bracket", false, mode, csv);
+  }
+  if (g_cfg.w_theme || g_cfg.ntodos > 0)
+    emit_hideable_item("spacer.notch_gap", false, mode, csv);
+  if (g_cfg.w_theme) {
+    emit_hideable_item("theme", false, mode, csv);
+    emit_hideable_item("theme_bracket", false, mode, csv);
+  }
+  if (g_cfg.w_theme && g_cfg.ntodos > 0)
+    emit_hideable_item("spacer.theme_todo", false, mode, csv);
+  if (g_cfg.ntodos > 0) {
+    for (int i = 0; i < g_cfg.ntodos; i++)
+      emit_hideable_item(g_cfg.todos[i], true, mode, csv);
+    emit_hideable_item("todo_bracket", false, mode, csv);
+  }
+  if (g_cfg.w_media) {
+    emit_hideable_item("media.spacer", false, mode, csv);
+    // media_ctrl.sh manages media.anchor drawing on its 3s poll; pause updates while hidden on all displays.
+    bar_msg_argf("--set");
+    bar_msg_argf("media.anchor");
+    if (mode == THEATER_BAR_ALL_THEATER) {
+      bar_msg_argf("updates=off");
+      bar_msg_argf("drawing=off");
+      bar_msg_argf("popup.drawing=off");
+    } else if (mode == THEATER_BAR_PARTIAL) {
+      bar_msg_argf("display=%s", csv);
+      bar_msg_argf("updates=on");
+      bar_msg_argf("popup.drawing=off");
+    } else {
+      bar_msg_argf("display=all");
+      bar_msg_argf("updates=on");
+    }
+  }
+}
+
 void render_reset(void) {
   for (int mc = 0; mc <= ITEM_MAX_MC; mc++) g_last[mc].valid = false;
+  if (g_tb_mode != THEATER_BAR_ALL_NORMAL || g_ntheater > 0)
+    g_tb_synced = false;
 }
 
 void render(bool full) {
@@ -163,6 +234,12 @@ void render(bool full) {
   for (int mc = PINNED + 1; mc <= ITEM_MAX_MC; mc++)
     if (!present[mc]) g_last[mc].valid = false;
 
+  char tb_csv[64];
+  enum theater_bar_mode tb_mode = theater_bar_plan(
+      g_sp, g_nsp, g_ndisplays, g_theater, g_ntheater, tb_csv, sizeof(tb_csv));
+  bool tb_emit = !g_tb_synced || tb_mode != g_tb_mode || strcmp(tb_csv, g_tb_csv) != 0;
+  if (tb_emit) emit_theater_bar_items(tb_mode, tb_csv);
+
   if (bar_msg_count() == 0) return;
   if (g_shadow) {
     char snap[4096];
@@ -178,8 +255,15 @@ void render(bool full) {
     down_logged = true;
     render_reset();
     spacesd_after_ms(1000, ^{ render(true); });
-  } else if (down_logged) {
-    down_logged = false;
-    logln("bar: recovered");
+  } else {
+    if (tb_emit) {
+      g_tb_synced = true;
+      g_tb_mode = tb_mode;
+      snprintf(g_tb_csv, sizeof(g_tb_csv), "%s", tb_csv);
+    }
+    if (down_logged) {
+      down_logged = false;
+      logln("bar: recovered");
+    }
   }
 }

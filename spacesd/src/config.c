@@ -62,6 +62,16 @@ void config_init_defaults(struct kuukan_config* cfg, const char* home) {
     snprintf(cfg->ccm_path, sizeof(cfg->ccm_path),
              "%s/.config/claude-code-manager/session-status.json", home);
   cfg->colors = color_palette_default();
+  cfg->bar_height = 39;
+  cfg->w_battery = true;
+  cfg->w_volume = true;
+  cfg->w_cpu_ram = true;
+  cfg->w_theme = true;
+  cfg->w_media = true;
+  static const char* const def_todos[2] = {"todo.personal", "todo.work"};
+  cfg->ntodos = 2;
+  for (int i = 0; i < 2; i++)
+    snprintf(cfg->todos[i], sizeof(cfg->todos[i]), "%s", def_todos[i]);
 }
 
 static void parse_colors(struct color_palette* pal, const char* js,
@@ -89,8 +99,69 @@ static void parse_bar(struct kuukan_config* cfg, const char* js,
   for (int k = 0; k < tok[obj].size && i + 1 < ntok; k++) {
     int key = i, val = i + 1;
     i = tok_skip(tok, ntok, val);
-    if (tok_eq(js, &tok[key], "colors") && tok[val].type == JSMN_OBJECT)
+    if (tok_eq(js, &tok[key], "colors") && tok[val].type == JSMN_OBJECT) {
       parse_colors(&cfg->colors, js, tok, ntok, val);
+    } else if (tok_eq(js, &tok[key], "height") && tok[val].type == JSMN_PRIMITIVE) {
+      long h = strtol(js + tok[val].start, NULL, 10);
+      if (h > 0 && h < 500) cfg->bar_height = (int)h;
+    }
+  }
+}
+
+static void parse_widget_enabled(bool* dst, const char* js,
+                                 const jsmntok_t* tok, int ntok, int obj) {
+  int i = obj + 1;
+  for (int k = 0; k < tok[obj].size && i + 1 < ntok; k++) {
+    int key = i, val = i + 1;
+    i = tok_skip(tok, ntok, val);
+    if (tok_eq(js, &tok[key], "enabled"))
+      *dst = !tok_prim_eq(js, &tok[val], "false");
+  }
+}
+
+static void parse_todos(struct kuukan_config* cfg, const char* js,
+                        const jsmntok_t* tok, int ntok, int arr) {
+  cfg->ntodos = 0;
+  int i = arr + 1;
+  for (int a = 0; a < tok[arr].size && i < ntok; a++) {
+    int elem = i;
+    i = tok_skip(tok, ntok, elem);
+    if (tok[elem].type != JSMN_OBJECT || cfg->ntodos >= MAX_TODOS) continue;
+    char id[64] = "", file[64] = "";
+    int fi = elem + 1;
+    for (int f = 0; f < tok[elem].size && fi + 1 < ntok; f++) {
+      int fkey = fi, fval = fi + 1;
+      fi = tok_skip(tok, ntok, fval);
+      if (tok_eq(js, &tok[fkey], "id") && tok[fval].type == JSMN_STRING)
+        tok_copy(js, &tok[fval], id, sizeof(id));
+      else if (tok_eq(js, &tok[fkey], "file") && tok[fval].type == JSMN_STRING)
+        tok_copy(js, &tok[fval], file, sizeof(file));
+    }
+    if (id[0] && file[0]) {
+      snprintf(cfg->todos[cfg->ntodos], sizeof(cfg->todos[cfg->ntodos]), "%s", id);
+      cfg->ntodos++;
+    }
+  }
+}
+
+static void parse_widgets(struct kuukan_config* cfg, const char* js,
+                          const jsmntok_t* tok, int ntok, int obj) {
+  int i = obj + 1;
+  for (int k = 0; k < tok[obj].size && i + 1 < ntok; k++) {
+    int key = i, val = i + 1;
+    i = tok_skip(tok, ntok, val);
+    if (tok_eq(js, &tok[key], "battery") && tok[val].type == JSMN_OBJECT)
+      parse_widget_enabled(&cfg->w_battery, js, tok, ntok, val);
+    else if (tok_eq(js, &tok[key], "volume") && tok[val].type == JSMN_OBJECT)
+      parse_widget_enabled(&cfg->w_volume, js, tok, ntok, val);
+    else if (tok_eq(js, &tok[key], "cpu_ram") && tok[val].type == JSMN_OBJECT)
+      parse_widget_enabled(&cfg->w_cpu_ram, js, tok, ntok, val);
+    else if (tok_eq(js, &tok[key], "theme") && tok[val].type == JSMN_OBJECT)
+      parse_widget_enabled(&cfg->w_theme, js, tok, ntok, val);
+    else if (tok_eq(js, &tok[key], "media") && tok[val].type == JSMN_OBJECT)
+      parse_widget_enabled(&cfg->w_media, js, tok, ntok, val);
+    else if (tok_eq(js, &tok[key], "todos") && tok[val].type == JSMN_ARRAY)
+      parse_todos(cfg, js, tok, ntok, val);
   }
 }
 
@@ -158,6 +229,8 @@ bool config_apply_file(struct kuukan_config* cfg, const char* path, const char* 
       parse_pinned_apps(cfg, js, tok, ntok, val);
     } else if (tok_eq(js, &tok[key], "bar") && tok[val].type == JSMN_OBJECT) {
       parse_bar(cfg, js, tok, ntok, val);
+    } else if (tok_eq(js, &tok[key], "widgets") && tok[val].type == JSMN_OBJECT) {
+      parse_widgets(cfg, js, tok, ntok, val);
     } else if (tok_eq(js, &tok[key], "session_status_file")) {
       if (tok[val].type == JSMN_STRING) {
         char raw[512];
