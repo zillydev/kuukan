@@ -108,6 +108,7 @@ Everything else stays unobtrusive in the notch-aware bar until you click it: Mar
         ├──► sketchybarrc     creates bar items & popups, invokes plugins
         ├──► yabairc          window layout, gaps, pinned & floating rules
         ├──► render-skhdrc.sh generates ~/.config/kuukan/skhdrc for skhd
+        ├──► SpaceLink.app    optional default-browser router (opens links on the active Space)
         └──► spacesd (C99)    reads pinned apps, palette & session status path
                ├── SkyLight + NSWorkspace  ◄── space, window & display events
                ├── Mach CLI wire           ──► stock SketchyBar (space.* & app.*)
@@ -115,7 +116,7 @@ Everything else stays unobtrusive in the notch-aware bar until you click it: Mar
                └── Accessibility           ──► pinned-app focus & Dock badges
 ```
 
-See [docs/specs/2026-08-30-spacesd-design.md](docs/specs/2026-08-30-spacesd-design.md) for the full `spacesd` architecture and invariants.
+See [docs/specs/2026-08-30-spacesd-design.md](docs/specs/2026-08-30-spacesd-design.md), [docs/spacesd-invariants.md](docs/spacesd-invariants.md), and [docs/specs/2026-12-05-spacelink-design.md](docs/specs/2026-12-05-spacelink-design.md) for architecture and invariants.
 
 ## Prerequisites
 
@@ -142,24 +143,19 @@ See [docs/specs/2026-08-30-spacesd-design.md](docs/specs/2026-08-30-spacesd-desi
    cd kuukan
    ```
 
-2. **Create a self-signed code-signing certificate for `spacesd`** (keeps the Accessibility grant valid across rebuilds):
+2. **Install symlinks, default config, generated `skhdrc`, LaunchAgent plist, and the `spacesd-selfsign` certificate:**
    ```sh
-   spacesd/scripts/setup-codesign.sh
+   make install
    ```
+   This links `~/.config/sketchybar`, `~/.config/yabai`, `~/.config/kuukan/spacesd`, and `~/.config/kuukan/config.default.json`, creates `~/.config/kuukan/config.json` (if not already present), renders `~/.config/kuukan/skhdrc` (linked at `~/.config/skhd/skhdrc`), renders `~/Library/LaunchAgents/dev.zilly.spacesd.plist` with your checkout's path, creates `spacesd-selfsign` in your login keychain (so the Accessibility grant persists across rebuilds), and installs `~/Applications/SpaceLink.app` when `link_router.enabled` is true.
 
 3. **Build helpers and `spacesd`:**
    ```sh
    make build
-   make -C spacesd bin/spacesd
+   make -C spacesd bin/spacesd DEPLOY=1
    ```
 
-4. **Install symlinks, default config, generated `skhdrc`, and LaunchAgent plist:**
-   ```sh
-   make install
-   ```
-   This links `~/.config/sketchybar`, `~/.config/yabai`, `~/.config/kuukan/spacesd`, and `~/.config/kuukan/config.default.json`, creates `~/.config/kuukan/config.json` (if not already present), renders `~/.config/kuukan/skhdrc` (linked at `~/.config/skhd/skhdrc`), and renders `~/Library/LaunchAgents/dev.zilly.spacesd.plist` with your checkout's path.
-
-5. **Start the services:**
+4. **Start the services:**
    ```sh
    launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/dev.zilly.spacesd.plist
    yabai --start-service
@@ -167,9 +163,10 @@ See [docs/specs/2026-08-30-spacesd-design.md](docs/specs/2026-08-30-spacesd-desi
    brew services start sketchybar
    ```
 
-6. **Grant permissions:**
-   - **Accessibility** (System Settings → Privacy & Security → Accessibility): allow `yabai`, `skhd`, and `spacesd` (run `~/.config/kuukan/spacesd/bin/spacesd -m axprompt` to trigger the prompt).
+5. **Grant permissions:**
+   - **Accessibility** (System Settings → Privacy & Security → Device Control and Data Access / Accessibility): allow `yabai`, `skhd`, and `spacesd` (run `~/.config/kuukan/spacesd/bin/spacesd -m axprompt` to trigger the prompt, and verify `ax=1` in `spacesd -m status`).
    - **Bluetooth**: macOS prompts on first run of `bt_battery` when opening the battery/volume popup.
+   - **Default browser (optional SpaceLink):** set `"link_router": { "enabled": true }` in `~/.config/kuukan/config.json`, run `make apply`, and choose SpaceLink in System Settings → Desktop & Dock → Default web browser.
 
 ## Configuration
 
@@ -216,6 +213,10 @@ make apply
     "focus_pinned": "alt - g",
     "maximize": "alt - f"
   },
+  "link_router": {
+    "enabled": false,
+    "browser_bundle_id": "com.microsoft.edgemac"
+  },
   "session_status_file": null
 }
 ```
@@ -241,7 +242,7 @@ Each entry in `widgets.todos` reads a Markdown checklist with optional `## Doing
 
 ## Development & Testing
 
-- **`make test`** — runs lint checks (`config.default.json` validation, `skhd/skhdrc` sync check, `bash -n`, `shellcheck`), builds helpers, compiles all `spacesd` sources with `-Wall -Wextra -Werror`, runs `spacesd` C unit tests, and runs `scripts/live_test.sh`.
+- **`make test`** — runs `scripts/check` policy rules, `config.default.json` validation, `skhd/skhdrc` sync check, `bash -n`, `shellcheck -S warning`, Swift typecheck (`-warnings-as-errors`), `spacesd` `-Werror` syntax check, SpaceLink unit tests, `spacesd` unit + dual-display mirror/render replay tests (under ASan + UBSan), `scripts/live_test.sh`, and `scripts/tests/land_test.sh`.
 - **Headless macOS VM tests (`make agent` / `make proofs`)** — optional end-to-end verification in a headless [Tart](https://github.com/cirruslabs/tart) macOS VM running real `yabai` + scripting addition + `spacesd` + `skhd` + `sketchybar` without touching your host desktop. See [docs/agent-vm.md](docs/agent-vm.md).
 
 ## License

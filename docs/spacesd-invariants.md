@@ -27,3 +27,14 @@ Operational invariants for `spacesd` (`spacesd/` C99 daemon, launchd agent `dev.
 - **Orphan mirror sweep:** `sweep_orphan_mirrors()` (from `sync_now`/`full_resync`, gated on `!g_connecting && !g_reconfig_pending && d2 > d1generals`) destroys one empty, unpaired excess D2 space per pass. (`yabai -m space --create` always creates on D1, so testing a D2 orphan requires create then `space N --display 2`.)
 - **Stray sketchybar items after replug:** sketchybar recomputes each space item's `associated_display` only in `bar_manager_handle_space_change`, which Dock-side SA switches can miss. `full_resync` sends `--trigger space_change` over the bar wire. Diagnose off-screen/misplaced items with `sketchybar --query space.N | jq .bounding_rects` (off-screen reports origin `-9999`).
 - **Restarting after plist changes:** `launchctl kickstart -k gui/$UID/dev.zilly.spacesd` restarts the binary without re-reading plist arguments; plist edits require `bootout` + `bootstrap`.
+
+## Diagnostics & upgrade checks
+
+Verified baseline (2026-12): macOS 27.0 (Tahoe), stock Homebrew `yabai` + SA, stock `sketchybar`, stock `skhd`, Edge 158.
+
+- **Daemon health & Accessibility (`ax=1`):** `~/.config/kuukan/spacesd/bin/spacesd -m status`
+- **Daemon logs:** `tail -n 50 /tmp/spacesd.err.log`
+- **Bar item placement / visibility:** `sketchybar --query space.2 | jq '{drawing: .geometry.drawing, rect: .bounding_rects}'`
+- **SpaceLink routing trace:** `log show --last 2m --predicate 'subsystem == "dev.zilly.kuukan.spacelink"'`
+- **Offline mirror & render verification:** `make -C spacesd test` runs both `bin/test` (parsers, model, config contract) and `bin/replay_test` (virtual-clock dual-display hotplug, flap debounce, yabai lag, disconnect retry, orphan sweep, and bar diff/recovery) under ASan + UBSan.
+- **Before upgrading `yabai` or `sketchybar`:** diff upstream `yabai` `src/osax/common.h` / `src/osax/sa_loader.c` against `spacesd/src/yabai_ipc.c` opcodes (`0x02`, `0x04`, `0x10`, `0x13`), and diff `sketchybar` `src/misc/mach.c` + `src/sketchybar.c` against `spacesd/src/bar.c` and `spacesd/src/skylight.c`.

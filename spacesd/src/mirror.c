@@ -143,7 +143,7 @@ void sync_now(void) {
 void schedule_sync(void) {
   if (g_sync_scheduled) return;
   g_sync_scheduled = true;
-  dispatch_async(dispatch_get_main_queue(), ^{
+  spacesd_after_ms(0, ^{
     g_sync_scheduled = false;
     sync_now();
   });
@@ -243,8 +243,7 @@ static int user_space_on_d2(void) {
 
 static void mirror_connect_step(void);
 static void schedule_connect_step(int ms) {
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC),
-                 dispatch_get_main_queue(), ^{ mirror_connect_step(); });
+  spacesd_after_ms(ms, ^{ mirror_connect_step(); });
 }
 
 static void mirror_connect_step(void) {
@@ -420,11 +419,10 @@ void mirror_disconnect(void) {
   log_layout("disc-after");
   if (deferred > 0 && !g_disc_repass) {
     g_disc_repass = true;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2500 * NSEC_PER_MSEC),
-                   dispatch_get_main_queue(), ^{
-                     if (g_ndisplays < 2) mirror_disconnect();
-                     g_disc_repass = false;
-                   });
+    spacesd_after_ms(2500, ^{
+      if (g_ndisplays < 2) mirror_disconnect();
+      g_disc_repass = false;
+    });
   }
   reconcile_stranded();
   full_resync("mirror disconnect");
@@ -455,21 +453,20 @@ void on_display_reconfig(CGDirectDisplayID did,
   (void)did; (void)flags; (void)user;
   g_reconfig_pending = true;
   uint64_t seq = ++g_reconfig_seq;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC),
-                 dispatch_get_main_queue(), ^{
-                   if (seq != g_reconfig_seq) return;
-                   g_reconfig_pending = false;
-                   rebuild_spaces();
-                   if (g_ndisplays < 2 && g_prev_ndisp >= 2) {
-                     logln("display removed: starting mirror disconnect");
-                     mirror_disconnect();
-                   } else if (g_ndisplays >= 2) {
-                     if (g_prev_ndisp >= 2) reconcile_stranded();
-                     start_connect(g_prev_ndisp < 2 ? "display connected"
-                                                    : "display reconfigured");
-                   } else {
-                     full_resync("display reconfig");
-                   }
-                   g_prev_ndisp = g_ndisplays;
-                 });
+  spacesd_after_ms(1500, ^{
+    if (seq != g_reconfig_seq) return;
+    g_reconfig_pending = false;
+    rebuild_spaces();
+    if (g_ndisplays < 2 && g_prev_ndisp >= 2) {
+      logln("display removed: starting mirror disconnect");
+      mirror_disconnect();
+    } else if (g_ndisplays >= 2) {
+      if (g_prev_ndisp >= 2) reconcile_stranded();
+      start_connect(g_prev_ndisp < 2 ? "display connected"
+                                     : "display reconfigured");
+    } else {
+      full_resync("display reconfig");
+    }
+    g_prev_ndisp = g_ndisplays;
+  });
 }

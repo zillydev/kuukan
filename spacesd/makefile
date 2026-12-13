@@ -4,6 +4,7 @@ FRAMEWORKS = -framework CoreFoundation -framework CoreGraphics -framework AppKit
 C_SRC = src/spacesd.c src/model.c src/state.c src/render.c src/mirror.c src/actions.c \
         src/skylight.c src/bar.c src/yabai_ipc.c src/ccm.c src/papp.c src/config.c src/proc.c
 TEST_SRC = tests/test.c src/model.c src/bar.c src/yabai_ipc.c src/ccm.c src/papp.c src/config.c src/proc.c
+REPLAY_SRC = tests/replay_test.c src/mirror.c src/render.c src/model.c src/ccm.c src/papp.c src/config.c
 
 # A certificate-signed binary keeps its Accessibility grant across rebuilds; an ad-hoc one is keyed
 # by content hash. scripts/setup-codesign.sh creates the cert once.
@@ -31,10 +32,14 @@ check:
 	clang $(CFLAGS) -fsyntax-only $(C_SRC)
 	clang $(CFLAGS) -x objective-c -fobjc-arc -fsyntax-only src/workspace.m
 
-test: check $(TEST_SRC)
+TEST_CFLAGS = $(CFLAGS) -g -fsanitize=address,undefined -fno-omit-frame-pointer
+
+test: check $(TEST_SRC) $(REPLAY_SRC)
 	@mkdir -p bin
-	clang $(CFLAGS) $(TEST_SRC) -o bin/test
+	clang $(TEST_CFLAGS) $(TEST_SRC) -o bin/test
 	./bin/test
+	clang $(TEST_CFLAGS) $(REPLAY_SRC) -o bin/replay_test
+	./bin/replay_test
 
 clean:
 	rm -rf bin

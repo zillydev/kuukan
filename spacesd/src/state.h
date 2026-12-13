@@ -35,6 +35,8 @@ extern uint64_t g_gen;
 extern uint64_t g_app_gen;
 
 void logln(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+// Main-queue timer hook (dispatch_after in production, virtual clock in offline replay tests).
+void spacesd_after_ms(int ms, void (^block)(void));
 
 int sp_by_sid(uint64_t sid);
 int sp_by_mc(int mc);

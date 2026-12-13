@@ -4,8 +4,10 @@
 set -euo pipefail
 
 MAIN="${LIVE_MAIN:-$(dirname "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --path-format=absolute --git-common-dir)")}"
+GIT_COMMON="$(git -C "$MAIN" rev-parse --path-format=absolute --git-common-dir)"
 # The commit the desktop was last brought up to, so each run applies only what changed since.
-STAMP="$(git -C "$MAIN" rev-parse --path-format=absolute --git-common-dir)/live-commit"
+STAMP="$GIT_COMMON/live-commit"
+LOCK="$GIT_COMMON/land.lock"
 SERVICE="gui/$(id -u)/dev.zilly.spacesd"
 AGENTS="${LIVE_AGENTS:-$HOME/Library/LaunchAgents}"
 KUUKAN_CFG_DIR="${LIVE_CONFIG_DIR:-$HOME/.config/kuukan}"
@@ -23,6 +25,40 @@ EOF
 die() { echo "live: $*" >&2; exit 1; }
 record() { [[ -n "${LIVE_DRY:-}" ]] || echo "$1" >"$STAMP"; }
 run() { if [[ -n "${LIVE_DRY:-}" ]]; then echo "would: $*"; else echo "+ $*"; "$@"; fi; }
+
+proc_lstart() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
+
+refuse_agent() {
+  [[ -n "${LIVE_DRY:-}" || -n "${LIVE_ALLOW_AGENT:-}" ]] && return 0
+  local v
+  for v in CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION ANTIGRAVITY_AGENT \
+           ANTIGRAVITY_CONVERSATION_ID CODEX_SANDBOX CODEX_CI CODEX_THREAD_ID OPENCODE \
+           CURSOR_AGENT T3CODE_THREAD_ID; do
+    if [[ -n "${!v:-}" ]]; then
+      echo "live: refusing to modify the live desktop from an agent shell ($v is set); use LIVE_DRY=1 to preview or give the user: make -C $MAIN $*" >&2
+      exit 4
+    fi
+  done
+}
+
+acquire_lock() {
+  [[ -n "${LIVE_DRY:-}" ]] && return 0
+  if ! mkdir "$LOCK" 2>/dev/null; then
+    local holder pid saved now
+    holder="$(cat "$LOCK/holder" 2>/dev/null || true)"
+    pid="${holder%% *}"
+    saved="$(cat "$LOCK/lstart" 2>/dev/null || true)"
+    now=""
+    [[ -n "$pid" ]] && now="$(proc_lstart "$pid")"
+    if [[ -n "$pid" && ( -z "$now" || ( -n "$saved" && "$now" != "$saved" ) ) ]]; then
+      die "a dead process (${holder:-no holder}) left $LOCK; remove it if nothing is running, then retry"
+    fi
+    die "another land or live command holds $MAIN (${holder:-no holder yet}, $LOCK); retry once it finishes"
+  fi
+  trap 'rm -rf "$LOCK"' EXIT
+  echo "$$ live:${1:-}" >"$LOCK/holder"
+  proc_lstart "$$" >"$LOCK/lstart"
+}
 
 render_plist() {
   local commit=$1
@@ -145,16 +181,24 @@ move() {
 case ${1:-} in
   try)
     [[ -n "${2:-}" ]] || die "usage: make -C $MAIN try BRANCH=<branch>"
+    refuse_agent "try BRANCH=$2"
     sha="$(git -C "$MAIN" rev-parse -q --verify "$2^{commit}")" || die "no branch or commit $2"
+    acquire_lock "try:$2"
     move "$sha" --detach
     [[ -n "${LIVE_DRY:-}" ]] || echo "live: the desktop is on $2 (${sha:0:7}). Return with: make -C $MAIN back"
     ;;
   back)
+    refuse_agent back
+    acquire_lock back
     move main
     [[ -n "${LIVE_DRY:-}" ]] || echo "live: the desktop is back on main"
     ;;
   deploy)
+    refuse_agent deploy
+    acquire_lock deploy
     clean
+    [[ "$(git -C "$MAIN" symbolic-ref --short -q HEAD || true)" == main ]] \
+      || die "$MAIN is not on main (try in progress?); return with: make -C $MAIN back"
     apply "$(applied || true)" "$(git -C "$MAIN" rev-parse HEAD)" || die "applying main failed; fix that and run it again"
     ;;
   *) usage ;;

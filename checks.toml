@@ -1,12 +1,10 @@
-# Repo checks run by `make lint` and the pre-commit hook.
+# Repo checks run by `make lint` via scripts/check against the .checks-baseline.json ratchet.
 # A correction a pattern can catch becomes a [[rule]] here instead of prose in AGENTS.md.
-packs = ["swift", "shell", "git"]
-# The live desktop runs the main checkout: the guard hook blocks edits there and pre-commit takes only squash merges.
-live_main = true
+# Rules skip comments unless `raw = true`.
 
 [allow]
-# The VM input tool paces posted events; that delay is the requirement.
-sleeps = ["tools/guestinput.swift"]
+# guestinput paces posted synthetic events; bt_battery retries Sony RFCOMM battery reads after 1.25 s.
+swift-sleeps = ["tools/guestinput.swift", "sketchybar/plugins/bt_battery.swift"]
 
 [[rule]]
 id = "proof-sleeps"
@@ -16,3 +14,98 @@ message = """
 A proof that sleeps passes or fails by timing, and the next proof copies it. Wait on the state itself:
 `scripts/ui until CMD` polls CMD in the guest and fails with its last output when it never comes true.
 """
+
+[[rule]]
+id = "swift-sleeps"
+pattern = '\b(?:Thread\.sleep|usleep|sleep|Task\.sleep|asyncAfter)\b'
+include = ["**/*.swift"]
+message = """
+Avoid wall-clock sleeps in Swift helpers; wait on an event or callback instead (add to [allow] only when a
+hardware/input delay is the requirement itself).
+"""
+
+[[rule]]
+id = "conflict-markers"
+pattern = '^(?:<{7}|={7}|>{7})(?:\s|$)'
+raw = true
+include = ["**"]
+exclude = ["scripts/tests/**"]
+message = "Resolve git conflict markers before committing."
+
+[[rule]]
+id = "pipefail-grep-q"
+pattern = '\|\s*grep\s+-[A-Za-z]*q'
+include = ["scripts/**/*.sh", "scripts/ui", "scripts/prove"]
+message = """
+Feed `grep -q` from a here-string (`grep -q -- "$pat" <<<"$out"`), not a pipe: grep -q exits on its first match,
+the writer dies of SIGPIPE on larger output, and under `set -o pipefail` the check fails although it matched.
+"""
+
+[[rule]]
+id = "bare-negation"
+pattern = '^\s*!\s(?!.*\|\|\s*(?:\{|(?:fail|die|exit|return)\b))'
+include = ["scripts/**/*.sh", "scripts/ui", "scripts/prove"]
+message = """
+set -e ignores a negated command, so `! cmd` checks nothing. Assert the exit status instead:
+`if cmd; then fail '…'; fi`, or `! cmd || fail '…'`.
+"""
+
+[[rule]]
+id = "named-fd"
+pattern = '\bexec\s+\{[A-Za-z_][A-Za-z0-9_]*\}[<>]'
+include = ["scripts/**/*.sh", "scripts/ui", "scripts/prove"]
+message = """
+Open a fixed descriptor (`exec 8>>file`, `<&8`, `exec 8>&-`), not `{var}>`: `#!/usr/bin/env bash` may run
+macOS /bin/bash 3.2, which treats `{var}` as a command.
+"""
+
+[[rule]]
+id = "background-stdin-feeder"
+pattern = '<\s*<\(\s*(tail\s+-f|yes|sleep|cat(?:\s+-)?\s*\))'
+include = ["scripts/**/*.sh", "scripts/ui", "scripts/prove"]
+message = """
+Keep a background process alive with its own wait (FIFO or signal.pause()), not `< <(tail -f /dev/null)`:
+killing the reader leaves the feeder subshell running.
+"""
+
+[[rule]]
+id = "test-runner-status"
+pattern = 'trap +[A-Za-z_]+ +EXIT *; *"\$'
+include = ["scripts/**/*.sh", "scripts/ui", "scripts/prove"]
+message = """
+Re-raise the subshell's own exit code in EXIT traps: `(trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")`.
+On bash 3.2 a plain `trap cleanup EXIT` can mask a failure as exit 0.
+"""
+
+[[rule]]
+id = "c-no-cfrunlooprun"
+pattern = '\bCFRunLoopRun\b'
+include = ["spacesd/src/**/*.c", "spacesd/src/**/*.m"]
+message = """
+Use RunApplicationEventLoop() (Carbon) instead of CFRunLoopRun(): SkyLight notifications and
+NSWorkspaceDidActivateApplicationNotification stall without the Carbon/AppKit event loop.
+"""
+
+[[rule]]
+id = "c-no-yabai-destroy"
+pattern = 'yabai_cmdf\([^;]*--destroy'
+include = ["spacesd/src/**/*.c"]
+message = """
+Destroy spaces through the SkyLight/SA opcode 0x04 by sid, not `yabai -m space --destroy`:
+yabai's 1-based space index can shift mid-operation and delete the wrong space.
+"""
+
+[[rule]]
+id = "c-no-yabai-window-focus"
+pattern = 'yabai_cmdf\([^;]*window.*--focus'
+include = ["spacesd/src/**/*.c"]
+message = """
+Focus windows through Dock z-order + Accessibility (AXUIElement), not `yabai -m window --focus`:
+yabai focus is unreliable across apps and spaces.
+"""
+
+[[rule]]
+id = "bar-no-space-policy"
+pattern = '\byabai\s+-m\s+space\b'
+include = ["sketchybar/**"]
+message = "Space policy lives in spacesd/, not in sketchybarrc or bar plugin scripts."

@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 for item in clock cpu_percent ram_percent volume app.Slack app.Discord app.Beeper theme todo.work todo.personal media.anchor; do
-  scripts/ui bar --query "$item" | grep -q '"drawing": "on"' || { echo "item $item missing or not drawing"; exit 1; }
+  out="$(scripts/ui bar --query "$item")"
+  grep -q '"drawing": "on"' <<<"$out" || { echo "item $item missing or not drawing"; exit 1; }
   echo "ok $item"
 done
 # spacesd paints the space items; space.2 is the first general space (space 1 is the pinned one, no item).

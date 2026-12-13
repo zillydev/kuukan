@@ -2,15 +2,54 @@
 # Sourced by scripts/agent-app.sh, scripts/ui and scripts/prove: where this checkout's agent VM lives
 # and how to run a command in it.
 ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+# shellcheck disable=SC2034
 MAIN="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")"
 ID="$(printf %s "$ROOT" | shasum | cut -c1-8)"
-# proj ps and proj stop find agent copies under /tmp/devkit-*/ (app.pid, root).
+# Agent VM state lives under /tmp/devkit-kuukan<id>/ (app.pid, root, share/).
 STATE="/tmp/devkit-kuukan$ID"
 SHARE="$STATE/share"
+# shellcheck disable=SC2034
 VM="wm-$ID"
+# shellcheck disable=SC2034
 GOLDEN="${AGENT_GOLDEN:-wm-golden}"
+# shellcheck disable=SC2034
+VM_SLOT_LOCK="/tmp/devkit-kuukan-vm.lock"
+# shellcheck disable=SC2034
+VM_STATE_LOCK="$STATE/vm.lock"
 
 die() { echo "agent: $*" >&2; exit 1; }
+proc_lstart() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
+
+# Atomic mkdir lock with PID+lstart stale reclaim so a crashed holder never wedges a VM slot.
+vm_lock_acquire() {
+  local lock=$1 timeout=${2:-60} label=${3:-vm}
+  local end=$((SECONDS + timeout))
+  mkdir -p "$(dirname "$lock")"
+  while ! mkdir "$lock" 2>/dev/null; do
+    local holder pid saved now
+    holder="$(cat "$lock/holder" 2>/dev/null || true)"
+    pid="${holder%% *}"
+    saved="$(cat "$lock/lstart" 2>/dev/null || true)"
+    now=""
+    [[ -n "$pid" ]] && now="$(proc_lstart "$pid")"
+    if [[ -n "$pid" && ( -z "$now" || ( -n "$saved" && "$now" != "$saved" ) ) ]]; then
+      rm -rf "$lock"
+      continue
+    fi
+    if ((SECONDS >= end)); then
+      die "timed out waiting for lock $lock (held by ${holder:-unknown})"
+    fi
+    sleep 0.2
+  done
+  echo "$$ $label" >"$lock/holder"
+  proc_lstart "$$" >"$lock/lstart"
+}
+
+vm_lock_release() {
+  local lock=$1 holder
+  holder="$(cat "$lock/holder" 2>/dev/null || true)"
+  [[ "${holder%% *}" == "$$" ]] && rm -rf "$lock" || true
+}
 
 # The version of the golden image's provisioning this checkout would apply.
 golden_stamp() { shasum "$ROOT/scripts/vm/provision-golden.sh" | cut -c1-12; }
@@ -29,7 +68,16 @@ running_vms() {
     done
 }
 
-vm_running() { [[ -f "$STATE/app.pid" ]] && kill -0 "$(cat "$STATE/app.pid")" 2>/dev/null; }
+vm_running() {
+  [[ -f "$STATE/app.pid" ]] || return 1
+  local pid saved now
+  pid="$(cat "$STATE/app.pid" 2>/dev/null || true)"
+  [[ -n "$pid" ]] || return 1
+  now="$(proc_lstart "$pid")"
+  [[ -n "$now" ]] || return 1
+  saved="$(cat "$STATE/app.lstart" 2>/dev/null || true)"
+  [[ -z "$saved" || "$now" == "$saved" ]]
+}
 
 # guest_exec TIMEOUT_S < script: runs the script in the guest as the logged-in user, prints its output,
 # returns its exit code (124 on timeout).

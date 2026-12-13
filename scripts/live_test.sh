@@ -21,7 +21,7 @@ expect() {
 # Stand-ins for the commands that would touch the desktop: each logs its call and fails when named by FAIL.
 mkdir -p "$T/bin" "$T/agents" "$T/cfg"
 for c in make launchctl yabai sketchybar skhd; do printf '#!/bin/sh\necho "$0 $*" >>"%s/ran"\n[ "$(basename "$0")" != "${FAIL:-}" ]\n' "$T" >"$T/bin/$c"; chmod +x "$T/bin/$c"; done
-real() { out="$(PATH="$T/bin:$PATH" LIVE_MAIN="$T/repo" LIVE_AGENTS="$T/agents" LIVE_CONFIG_DIR="$T/cfg" "$ROOT/scripts/live.sh" "$@" 2>&1)"; }
+real() { out="$(PATH="$T/bin:$PATH" LIVE_MAIN="$T/repo" LIVE_ALLOW_AGENT=1 LIVE_AGENTS="$T/agents" LIVE_CONFIG_DIR="$T/cfg" "$ROOT/scripts/live.sh" "$@" 2>&1)"; }
 live() { out="$(LIVE_MAIN="$T/repo" LIVE_DRY=1 LIVE_AGENTS="$T/agents" LIVE_CONFIG_DIR="$T/cfg" "$ROOT/scripts/live.sh" "$@" 2>&1)"; }
 g() { git -C "$T/repo" "$@"; }
 commit() { g add -A && g -c user.name=t -c user.email=t@example.com commit -q --no-gpg-sign -m "$1"; }
@@ -101,7 +101,21 @@ if live try; then fail "try: needs a branch"; else expect "try: needs a branch" 
 # A step that fails stops the rest, and back undoes what ran.
 g branch -q both main && g checkout -q both && echo both >"$T/repo/spacesd/src/spacesd.c" && echo both >"$T/repo/sketchybar/sketchybarrc" && commit both && g checkout -q main
 rm -f "$T/repo/.git/live-commit"
-if FAIL=make real try both; then fail "try: a failed build stops"; else expect "try: a failed build stops" 'applying it failed' 'make -C .* back' '!kickstart' '!sketchybar --reload'; fi
+if FAIL="make" real try both; then fail "try: a failed build stops"; else expect "try: a failed build stops" 'applying it failed' 'make -C .* back' '!kickstart' '!sketchybar --reload'; fi
+# Agent-shell guard refuses real live mutations, while allowing LIVE_DRY=1 previews.
+rc=0
+out="$(CLAUDECODE=1 LIVE_ALLOW_AGENT="" LIVE_DRY="" LIVE_MAIN="$T/repo" "$ROOT/scripts/live.sh" back 2>&1)" || rc=$?
+[[ "$rc" -eq 4 ]] && expect "agent guard: refuses real back (exit 4)" 'refusing to modify the live desktop' 'LIVE_DRY=1' || fail "agent guard: expected exit 4, got $rc ($out)"
+out="$(CLAUDECODE=1 LIVE_ALLOW_AGENT="" LIVE_DRY=1 LIVE_MAIN="$T/repo" "$ROOT/scripts/live.sh" back 2>&1)"
+expect "agent guard: allows LIVE_DRY=1 preview" 'would:'
+# deploy refuses when the main checkout is still detached from a try.
+if live deploy; then fail "deploy: refuses detached HEAD"; else expect "deploy: refuses detached HEAD" 'not on main' 'make -C .* back'; fi
+# live.sh shares land.lock and refuses when another live/land process holds it.
+mkdir "$T/repo/.git/land.lock"
+echo "$$ test" >"$T/repo/.git/land.lock/holder"
+ps -o lstart= -p "$$" | sed 's/^ *//; s/ *$//' >"$T/repo/.git/land.lock/lstart"
+if real back; then fail "lock: refuses while land.lock is held"; else expect "lock: refuses while land.lock is held" 'another land or live command holds'; fi
+rm -rf "$T/repo/.git/land.lock"
 : >"$T/ran"
 real back
 out="$(cat "$T/ran")"

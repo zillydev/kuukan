@@ -1,0 +1,20 @@
+[
+  {
+    "id": 1,
+    "uuid": "37D8832A-2D66-02CA-B9F7-8F30A301B230",
+    "index": 1,
+    "label": "",
+    "frame": { "x": 0.0, "y": 0.0, "w": 1512.0, "h": 982.0 },
+    "spaces": [1, 2, 3],
+    "has-focus": true
+  },
+  {
+    "id": 2,
+    "uuid": "7A19F2C4-91B0-4E7D-A211-112233445566",
+    "index": 2,
+    "label": "Studio Display",
+    "frame": { "x": 1512.0, "y": 0.0, "w": 2560.0, "h": 1440.0 },
+    "spaces": [4, 5],
+    "has-focus": false
+  }
+]

@@ -36,7 +36,8 @@ fi
 echo "ok cpu_ram disabled"
 
 for item in app.Notes todo.custom; do
-  scripts/ui bar --query "$item" | grep -q '"drawing": "on"' || { echo "custom item $item missing"; exit 1; }
+  out="$(scripts/ui bar --query "$item")"
+  grep -q '"drawing": "on"' <<<"$out" || { echo "custom item $item missing"; exit 1; }
   echo "ok $item drawn"
 done
 if scripts/ui bar --query app.Slack >/dev/null 2>&1; then

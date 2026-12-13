@@ -1,6 +1,6 @@
 # spacesd — native space-policy daemon
 
-Status: built and live; every stage done except G6's recorded close-out, one unplug/replug verification (§11). Language: C99. Code: `spacesd/` in this repo.
+Status: built and live (C99, `spacesd/`). Operational/protocol invariants and upgrade checklists live in [docs/spacesd-invariants.md](../spacesd-invariants.md) — treat that file as the single source of truth for SA opcodes, Accessibility/signing rules, and display-flap edge cases.
 
 ## 1. Summary
 
@@ -51,9 +51,7 @@ Division of danger: yabai's scripting addition does the window-server mutation i
 
 **4d. ccm in (badges).** `~/.config/claude-code-manager/session-status.json`, watched via kqueue on the containing directory (ccm writes via rename, so the watch is on the dir and re-armed after each event). Parsed with vendored `jsmn.h`. Consumed per session: `state` (only `"unread"` and `"running"` count) and `window` (CG window id, the same id space as `SLSWindowIteratorGetWindowID`, so the join to spaces needs no yabai). Malformed or missing file ⇒ all badge counts zero, logged once per change.
 
-**4e. Scripting addition out (Dock-side operations).** `/tmp/yabai-sa_$USER.socket`, framed `[int16 len][op][payload]`, written without reading a reply. Opcodes used: `0x02` space focus (`u64 sid`) as a pure display-content switch with no focus, cursor or animation change; `0x04` space destroy (`u64 sid`); `0x10` window order; `0x13` window to space (`u64 sid`, `u32 wid`, `SLSMoveWindowsToManagedSpace` in the Dock). Addressing by sid avoids yabai's index lag. This couples spacesd to yabai's SA opcode enum: recheck it on every yabai upgrade. Destroy keeps yabai's guards (`SLSSpaceGetType == 0`, never a display's last space) and verifies the space is gone; the SA socket briefly disappears while yabai reloads, so destroy waits up to 2 s for it.
-
-**4f. Accessibility out (app activation, Dock badges).** On macOS 27 the window-server front-process calls put a window on top without activating its app, so `app` activates through AX (`AXFrontmost`, `AXMain`, `AXRaise` in `sls_window_ax_focus`). The Dock's icon badges are read from its AX tree (`sls_dock_badges`), because `lsappinfo` stopped reporting `StatusLabel` on macOS 27. Both need the Accessibility grant; the binary is signed with the self-signed `spacesd-selfsign` certificate so the grant survives rebuilds (`scripts/setup-codesign.sh`), and `-m axprompt` re-registers it. The grant is tied to the binary's path.
+**4e. Scripting addition & Accessibility out.** Dock-side mutations (`0x02` space switch, `0x04` destroy, `0x10` window order, `0x13` window-to-space) go directly over `/tmp/yabai-sa_$USER.socket` by `sid`/`wid` to avoid yabai index lag; app activation and Dock badge reads use Accessibility (`sls_window_ax_focus`, `sls_dock_badges`). Exact packet layouts, `spacesd-selfsign` / `DEPLOY=1` signing guards, and macOS 27 Accessibility settings live in [docs/spacesd-invariants.md](../spacesd-invariants.md).
 
 ## 5. Data model
 
@@ -126,40 +124,25 @@ spacesd/
   src/ccm.c/.h         kqueue watcher + jsmn parse
   src/config.c/.h      JSON config loader (pinned apps, palette, session status path)
   src/papp.c/.h        pinned-app badge matching
+  src/proc.c/.h        PID/executable lookup for app claiming
   src/colors.h         space and pinned-app palette and colour policy
   vendor/jsmn.h
-  tests/test.c         unit tests (make test)
+  tests/test.c         unit & config/JSON contract tests (ASan+UBSan, make test)
+  tests/replay_test.c  virtual-clock mirror.c & render.c replay tests (ASan+UBSan, make test)
   scripts/             create/rename prompts, setup-codesign.sh
   launchd/dev.zilly.spacesd.plist.in
   makefile             clang -std=c99 -O2 -Wall -Wextra -Werror; signs with spacesd-selfsign when present
 ```
 
-launchd runs `spacesd/bin/spacesd` from this repo's main checkout, so building there deploys: the makefile refuses to build the path the installed LaunchAgent plist names without `DEPLOY=1`, which `scripts/live.sh` (`make try`, `back`, `deploy`) passes. Feature work builds and runs in a worktree's agent VM instead (`AGENTS.md`). Every private-API usage carries a comment citing the reference file/line it was copied from, so macOS-drift fixes can be diffed against upstream mechanically.
+launchd runs `spacesd/bin/spacesd` from this repo's main checkout, so building there deploys: the makefile refuses to build the path the installed LaunchAgent plist names without `DEPLOY=1`, and `DEPLOY=1` refuses to build without `spacesd-selfsign` in `login.keychain-db`. Feature work builds and runs in a worktree's agent VM instead (`AGENTS.md`). Every private-API usage carries a comment citing the reference file/line it was copied from, so macOS-drift fixes can be diffed against upstream mechanically.
 
-## 11. Staged migration
+## 11. Verification gates & risks
 
-Each stage was gated, with the previous behaviour left on disk until its gate passed.
+- **Unit & replay tests (`make -C spacesd test`):** pure model/JSON/config contract tests (`tests/test.c`) plus deterministic virtual-clock replay tests (`tests/replay_test.c`) for `render.c` and `mirror.c` (hotplug, yabai lag, cable flap debounce, disconnect drain/defer, orphan sweep), compiled under ASan + UBSan.
+- **Agent VM proofs (`make proofs`):** end-to-end single-display focus, create/rename/move/destroy, pinned-app activation, and config override verification on real macOS 27.
+- **Host-only verification:** physical second-display plug/unplug and double-tap sync (cannot run in the single-display VM).
+- **Operational risks:** SLS drift on macOS majors, yabai SA opcode renumbering, notification code 1327/1328 changes, and Accessibility grant loss (`ax=0` in `status`, warned on restart by `scripts/live.sh`). See [docs/spacesd-invariants.md](../spacesd-invariants.md) for upgrade checks.
 
-- **G1 Skeleton.** Event loop + SLS/NSWorkspace shims + control socket + launchd. Done.
-- **G2 Model.** Space table, windows, names migration, ccm ingest; `status` agrees with yabai's queries, badge latency < 50 ms. Done.
-- **G3 Shadow.** Full render computed and diff-logged, nothing pushed, checked against the bar over a day of use. Done.
-- **G4 Rendering cutover.** Push enabled, the old renderer and helper disabled; highlight ≤ 10 ms behind the switch (baseline 8.6 ms), badges < 50 ms, visuals identical by `sketchybar --query` sweep, bar reload and spacesd kill self-heal. Done.
-- **G5 Actions cutover.** skhd and click scripts point at spacesd; §8 acceptance; create/destroy/rename/move round-trips keep names. Done.
-- **G6 Mirror lifecycle.** connect/disconnect ported off CGDisplay callbacks with the persisted pairs file, and hardened against replug failures seen in daily use. Open: the recorded gate, plug/unplug ×3 with no duplicate spaces, windows merged home, pairs and names correct, and the double-tap test with two displays.
-- **G7 Cleanup.** Superseded scripts, the helper and its LaunchAgent, `space_mirror*` files and the old names file deleted. sketchybar unpinned (coupling is CLI-wire only). Done.
-
-Rollback for a cutover is a config-pointer change (skhd and sketchybarrc lines) back to the archived implementation.
-
-## 12. Risks
-
-- **SLS drift on macOS majors.** Shared with stock sketchybar/yabai; mitigated by the NSWorkspace fallback for events, cited-source comments for mechanical re-diffing, and both upstreams as the early warning. Accepted: this machine already runs on private API everywhere.
-- **SA opcode drift.** yabai renumbering its scripting-addition opcodes breaks focus correction, destroy, send and `app` silently (the SA socket gives no reply). Recheck the enum on every yabai upgrade.
-- **Notification codes 1327/1328 change meaning.** The NSWorkspace fallback covers space changes at slightly higher latency; discrepancies between the two sources are logged.
-- **ccm format change.** The parser is defensive; badges degrade to zero, never crash.
-- **Iterator tag constants wrong on some window class.** Worst case a badge maps to no space; mitigated by copying yabai's constants.
-- **Accessibility grant lost** (binary moved, cert lost). `app` degrades to on-top-not-focused and Dock badges stop; `status` shows `ax=0`.
-- **Mission Control floor.** Unchanged and out of scope.
-
-## 13. Resolved decisions
+## 12. Resolved decisions
 
 Language C99 (toolchain stability + verbatim reference reuse). Names keyed by UUID at `~/.config/spacesd/names`, migrated once from the old index-keyed file. Item creation stays in sketchybarrc. Name prompts stay in thin scripts outside the daemon. Mirror correction goes through the SA's focus-free space switch, immediately, with no settle timer. Pairs are persisted so post-replug leftovers can be recognised. App badges come from the Dock's AX tree. Control socket framing mirrors yabai's. The `mach_helper` mechanism is retired.

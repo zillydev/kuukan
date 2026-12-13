@@ -80,27 +80,45 @@ cmd_start() {
   vm_running && { echo "agent: $VM already running (scripts/agent-app.sh status)"; return 0; }
   command -v tart >/dev/null || die "tart is not installed (brew install cirruslabs/cli/tart)"
   tart get "$GOLDEN" >/dev/null 2>&1 || die "no $GOLDEN VM; see docs/agent-vm.md"
-  while busy="$(slot_busy)"; do
-    ((waited < wait_s)) || die "$busy"
-    sleep 5
-    waited=$((waited + 5))
+  trap 'vm_lock_release "$VM_SLOT_LOCK"' EXIT
+  while true; do
+    vm_lock_acquire "$VM_SLOT_LOCK" 120 "start:$VM"
+    if busy="$(slot_busy)"; then
+      vm_lock_release "$VM_SLOT_LOCK"
+      ((waited < wait_s)) || die "$busy"
+      sleep 5
+      waited=$((waited + 5))
+      continue
+    fi
+    mkdir -p "$SHARE/q" "$SHARE/out" "$STATE/shots"
+    rm -f "$SHARE"/q/* "$SHARE"/out/*
+    echo "$ROOT" >"$STATE/root"
+    if [[ -z "$keep" ]] || ! tart get "$VM" >/dev/null 2>&1; then
+      tart delete "$VM" >/dev/null 2>&1 || true
+      tart clone "$GOLDEN" "$VM"
+      tart set "$VM" --display "$DISPLAY_SIZE" --memory "$MEMORY_MB"
+    fi
+    stage
+    # --no-graphics with no VNC: the VZ VNC server crashes tart.
+    # shellcheck disable=SC2086
+    nohup tart run "$VM" $graphics --dir="agent:$SHARE" >"$STATE/tart.log" 2>&1 &
+    local tart_pid=$!
+    echo "$tart_pid" >"$STATE/app.pid"
+    proc_lstart "$tart_pid" >"$STATE/app.lstart"
+    echo "$MEMORY_MB" >"$STATE/app.mem"
+    : >"$STATE/used"
+    # Hold the slot lock until tart lists this VM as running so a concurrent worktree sees the claimed slot.
+    local j vms_now
+    for ((j = 0; j < 30; j++)); do
+      vm_running || break
+      vms_now="$(running_vms)"
+      grep -q "^$VM" <<<"$vms_now" && break || true
+      sleep 0.5
+    done
+    vm_lock_release "$VM_SLOT_LOCK"
+    trap - EXIT
+    break
   done
-
-  mkdir -p "$SHARE/q" "$SHARE/out" "$STATE/shots"
-  rm -f "$SHARE"/q/* "$SHARE"/out/*
-  echo "$ROOT" >"$STATE/root"
-  if [[ -z "$keep" ]] || ! tart get "$VM" >/dev/null 2>&1; then
-    tart delete "$VM" >/dev/null 2>&1 || true
-    tart clone "$GOLDEN" "$VM"
-    tart set "$VM" --display "$DISPLAY_SIZE" --memory "$MEMORY_MB"
-  fi
-  stage
-  # --no-graphics with no VNC: the VZ VNC server crashes tart.
-  # shellcheck disable=SC2086
-  nohup tart run "$VM" $graphics --dir="agent:$SHARE" >"$STATE/tart.log" 2>&1 &
-  echo $! >"$STATE/app.pid"
-  echo "$MEMORY_MB" >"$STATE/app.mem"
-  : >"$STATE/used"
   # A window is the user's to close: they drive it by hand, which the idle clock cannot see.
   if ((IDLE_MIN > 0)) && [[ -n "$graphics" ]]; then
     nohup "$ROOT/scripts/agent-app.sh" reap >>"$STATE/reaper.log" 2>&1 &
@@ -125,8 +143,12 @@ cmd_start() {
 cmd_sync() {
   vm_running || die "not running (scripts/agent-app.sh start)"
   [[ "${1:-}" == --spacesd ]] && SPACESD_DIR="$(cd "$2" && pwd)" || SPACESD_DIR="$(cat "$STATE/spacesd" 2>/dev/null || echo "$SPACESD_DIR")"
+  vm_lock_acquire "$VM_STATE_LOCK" 120 "sync:$VM"
+  trap 'vm_lock_release "$VM_STATE_LOCK"' EXIT
   stage
   up_services
+  vm_lock_release "$VM_STATE_LOCK"
+  trap - EXIT
 }
 
 cmd_stop() {
@@ -140,7 +162,7 @@ cmd_stop() {
     for ((i = 0; i < 60; i++)); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
     kill -0 "$pid" 2>/dev/null && { tart stop "$VM" --timeout 10 >/dev/null 2>&1 || kill "$pid"; }
   fi
-  rm -f "$STATE/app.pid" "$STATE/app.mem" "$STATE/reaper.pid"
+  rm -f "$STATE/app.pid" "$STATE/app.lstart" "$STATE/app.mem" "$STATE/reaper.pid"
   [[ "${1:-}" == --keep ]] || tart delete "$VM" >/dev/null 2>&1 || true
   echo "agent: stopped $VM"
 }

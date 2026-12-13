@@ -28,6 +28,10 @@ check(LinkRouterConfig.load([defaults, json("{not json")]) == LinkRouterConfig.l
       "config: a malformed user file is skipped")
 check(LinkRouterConfig.load([defaults, json(#"{"link_router": {"browser_bundle_id": ""}}"#)]).browserBundleID
     == "com.microsoft.edgemac", "config: an empty browser id keeps the default")
+// Contract check: real repo config.default.json matches Swift's hardcoded defaults.
+let repoDefault = try? Data(contentsOf: URL(fileURLWithPath: "config.default.json"))
+check(repoDefault != nil && LinkRouterConfig.load([repoDefault]) == LinkRouterConfig(),
+      "config: repo config.default.json matches hardcoded defaults")
 
 // Route
 check(Route(enabled: false, browserRunning: true, windowOnScreen: false) == .launchServices,

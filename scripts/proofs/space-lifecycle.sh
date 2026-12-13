@@ -27,7 +27,7 @@ echo "ok shift+alt+l -> space $last"
 
 scripts/ui key alt+w
 scripts/ui until "test \"\$(yabai -m query --spaces | jq length)\" = $n" || { echo "alt+w: still $(count) spaces"; exit 1; }
-scripts/ui until '! spacesd -m status | grep -q proofspace' || { echo "alt+w: the name outlived the space"; exit 1; }
+scripts/ui until 'out="$(spacesd -m status)"; ! grep -q proofspace <<<"$out"' || { echo "alt+w: the name outlived the space"; exit 1; }
 echo "ok alt+w -> $n spaces, name pruned"
 
 # Destroy a middle space and confirm the following space shifts down with its name intact.
@@ -39,7 +39,7 @@ on "$mid" "focus midspace"
 scripts/ui key alt+w
 scripts/ui until "test \"\$(yabai -m query --spaces | jq length)\" = $mid" || { echo "mid alt+w: still $(count) spaces"; exit 1; }
 scripts/ui until "sketchybar --query space.$mid | jq -e '.icon.value | endswith(\" tailspace\")'" >/dev/null || { echo "mid alt+w: tailspace lost its name"; exit 1; }
-scripts/ui until '! spacesd -m status | grep -q midspace' || { echo "mid alt+w: midspace name outlived it"; exit 1; }
+scripts/ui until 'out="$(spacesd -m status)"; ! grep -q midspace <<<"$out"' || { echo "mid alt+w: midspace name outlived it"; exit 1; }
 echo "ok mid alt+w -> tailspace shifted to $mid"
 
 # Stray CLI args and duplicate daemon launches must refuse without unlinking the live socket.

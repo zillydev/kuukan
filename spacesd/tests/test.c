@@ -14,6 +14,22 @@
 #include "../src/proc.h"
 #include "../src/yabai_ipc.h"
 
+static char* read_fixture(const char* path, size_t* out_len) {
+  FILE* f = fopen(path, "rb");
+  assert(f != NULL);
+  assert(fseek(f, 0, SEEK_END) == 0);
+  long sz = ftell(f);
+  assert(sz > 0 && sz < (1 << 20));
+  rewind(f);
+  char* buf = malloc((size_t)sz + 1);
+  assert(buf != NULL);
+  assert(fread(buf, 1, (size_t)sz, f) == (size_t)sz);
+  buf[sz] = '\0';
+  fclose(f);
+  *out_len = (size_t)sz;
+  return buf;
+}
+
 static void test_yabai_frame(void) {
   char buf[64];
   const char* argv[] = {"space", "--focus", "7"};
@@ -51,6 +67,31 @@ static void test_yabai_json(void) {
   assert(yabai_parse_window(win, strlen(win), &wid, &space, &pid));
   assert(wid == 42 && space == 3 && pid == 777);
   assert(!yabai_parse_window("{\"title\":\"no id\"}", 17, &wid, &space, &pid));
+
+  // Real-shape yabai fixtures and >YABAI_JSON_MAX_TOK overflow guard.
+  size_t flen = 0;
+  char* fx_disp = read_fixture("tests/fixtures/yabai-displays.json", &flen);
+  assert(yabai_parse_display_count(fx_disp, flen) == 2);
+  free(fx_disp);
+
+  char* fx_win = read_fixture("tests/fixtures/yabai-window.json", &flen);
+  assert(yabai_parse_window(fx_win, flen, &wid, &space, &pid));
+  assert(wid == 4821 && space == 2 && pid == 9142);
+  free(fx_win);
+
+  size_t big_cap = 16384;
+  char* big = malloc(big_cap);
+  assert(big != NULL);
+  size_t off = 0;
+  big[off++] = '[';
+  for (int i = 0; i < 2500 && off + 4 < big_cap; i++) {
+    if (i > 0) big[off++] = ',';
+    big[off++] = '1';
+  }
+  big[off++] = ']';
+  big[off] = '\0';
+  assert(yabai_parse_display_count(big, off) == -1);
+  free(big);
 }
 
 static void test_bar_builder(void) {
@@ -212,6 +253,16 @@ static void test_ccm(void) {
   n = ccm_load(tmpl, s, 8);
   assert(n == 1 && s[0].wid == 55 && s[0].running == 1);
   unlink(tmpl);
+
+  // Real-shape claude-manager session-status.json fixture.
+  n = ccm_load("tests/fixtures/session-status.json", s, 8);
+  assert(n == 2);
+  int fx_unread = 0, fx_running = 0;
+  for (int i = 0; i < n; i++) {
+    if (s[i].wid == 4821) { assert(s[i].running == 1 && s[i].unread == 0); fx_running++; }
+    if (s[i].wid == 5104) { assert(s[i].unread == 1 && s[i].running == 0); fx_unread++; }
+  }
+  assert(fx_running == 1 && fx_unread == 1);
 }
 
 static void test_papp_and_colors(void) {
@@ -282,6 +333,26 @@ static void test_config(void) {
   assert(cfg.ccm_path[0] == '\0');
   assert(!config_apply_file(&cfg, "/nonexistent", "/Users/test"));
   unlink(tmpl);
+
+  // Contract check: real repo config.default.json must match config_init_defaults().
+  struct kuukan_config def, from_file;
+  config_init_defaults(&def, "/Users/test");
+  memset(&from_file, 0, sizeof(from_file));
+  from_file.colors = color_palette_default();
+  assert(config_apply_file(&from_file, "../config.default.json", "/Users/test"));
+  assert(from_file.npapps == def.npapps);
+  for (int i = 0; i < def.npapps; i++) {
+    assert(strcmp(from_file.papps[i].app, def.papps[i].app) == 0);
+    assert(strcmp(from_file.papps[i].item, def.papps[i].item) == 0);
+  }
+  assert(strcmp(from_file.ccm_path, def.ccm_path) == 0);
+  assert(strcmp(from_file.colors.sel_bg, def.colors.sel_bg) == 0);
+  assert(strcmp(from_file.colors.sel_fg, def.colors.sel_fg) == 0);
+  assert(strcmp(from_file.colors.rest_bg, def.colors.rest_bg) == 0);
+  assert(strcmp(from_file.colors.unread, def.colors.unread) == 0);
+  assert(strcmp(from_file.colors.running, def.colors.running) == 0);
+  assert(strcmp(from_file.colors.def, def.colors.def) == 0);
+  assert(strcmp(from_file.colors.subtext, def.colors.subtext) == 0);
 }
 
 static void test_proc(void) {

@@ -24,10 +24,33 @@ if [[ "$enabled" != true && ! -d "$DEST" ]]; then
   exit 0
 fi
 
-mkdir -p "$(dirname "$DEST")"
-rm -rf "$DEST"
+BUNDLE_ID="dev.zilly.kuukan.spacelink"
+plist_id="$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null || true)"
+[[ "$plist_id" == "$BUNDLE_ID" ]] || { echo "spacelink: $app is not a $BUNDLE_ID bundle (got: ${plist_id:-missing})" >&2; exit 1; }
+
+dest_dir="$(dirname "$DEST")"
+mkdir -p "$dest_dir"
+new="$dest_dir/.SpaceLink.app.installing.$$"
+old="$dest_dir/.SpaceLink.app.replaced.$$"
+trap 'rm -rf "$new"' EXIT
+rm -rf "$new"
 # The guest copies from a virtio-fs share, whose extended attributes do not copy.
-ditto --noextattr --noqtn "$app" "$DEST"
+ditto --noextattr --noqtn "$app" "$new"
+codesign --verify --strict "$new" || { echo "spacelink: $app failed signature verification; rebuild with make build" >&2; exit 1; }
+if [[ -e "$DEST" ]]; then
+  # Block interrupts between moves so SpaceLink is never absent as the default browser.
+  trap '' INT TERM
+  mv "$DEST" "$old"
+  if ! mv "$new" "$DEST"; then
+    mv "$old" "$DEST"
+    echo "spacelink: could not move new bundle into place; restored previous $DEST" >&2
+    exit 1
+  fi
+  trap - INT TERM
+  rm -rf "$old"
+else
+  mv "$new" "$DEST"
+fi
 "$LSREGISTER" -f "$DEST"
 if [[ "$enabled" == true ]]; then
   echo "spacelink: installed $DEST; choose SpaceLink in System Settings > Desktop & Dock > Default web browser"

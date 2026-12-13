@@ -9,9 +9,6 @@ STATE="/tmp/devkit-kuukan-golden"
 SHARE="$STATE/share"
 
 tart get "$VM" >/dev/null 2>&1 || die "no $VM VM; see docs/agent-vm.md"
-vms="$(running_vms)"
-if grep -qx "$VM" <<<"$vms"; then die "$VM is already running: another make golden is in progress"; fi
-[[ $(grep -c . <<<"$vms") -lt 2 ]] || die "two macOS VMs are already running ($(paste -sd';' - <<<"$vms")); provisioning needs one of the two slots"
 EDGE="/Applications/Microsoft Edge.app"
 [[ -d "$EDGE" ]] || die "the link router's proof runs Microsoft Edge, which the image copies from the host: install it at $EDGE first"
 mkdir -p "$SHARE/q" "$SHARE/out" "$SHARE/fonts"
@@ -30,8 +27,22 @@ cat >"$SHARE/dev.zilly.agent-runner.plist" <<'EOF'
 </dict></plist>
 EOF
 
+# Hold the shared VM slot lock until tart lists wm-golden as running so no worktree clones mid-boot.
+vm_lock_acquire "$VM_SLOT_LOCK" 120 "golden:$VM"
+trap 'vm_lock_release "$VM_SLOT_LOCK"' EXIT
+vms="$(running_vms)"
+if grep -qx "$VM" <<<"$vms"; then die "$VM is already running: another make golden is in progress"; fi
+[[ $(grep -c . <<<"$vms") -lt 2 ]] || die "two macOS VMs are already running ($(paste -sd';' - <<<"$vms")); provisioning needs one of the two slots"
+
 nohup tart run "$VM" --no-graphics --dir="agent:$SHARE" --dir="edge:$EDGE:ro" >"$STATE/tart.log" 2>&1 &
 pid=$!
+for ((j = 0; j < 30; j++)); do
+  kill -0 "$pid" 2>/dev/null || break
+  running_vms_now="$(running_vms)"
+  grep -qx "$VM" <<<"$running_vms_now" && break || true
+  sleep 0.5
+done
+vm_lock_release "$VM_SLOT_LOCK"
 # Shut down from inside the guest even when a step fails: a host tart stop can lose the boot-args, and a booted
 # golden image blocks every clone.
 shut_down() {

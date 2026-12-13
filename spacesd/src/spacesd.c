@@ -24,6 +24,15 @@
 // Carbon loop delivers CGS/AppKit notifications; bare CFRunLoopRun does not.
 extern int RunApplicationEventLoop(void);
 
+void spacesd_after_ms(int ms, void (^block)(void)) {
+  if (ms <= 0) {
+    dispatch_async(dispatch_get_main_queue(), block);
+  } else {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), block);
+  }
+}
+
 static void serve_client(int fd) {
   struct timeval tv = {.tv_sec = 0, .tv_usec = 500000};
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));

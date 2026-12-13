@@ -1,6 +1,27 @@
 # The agent VM
 
-Every checkout's hidden agent copy (`scripts/agent-app.sh`) is a clone of the tart VM `wm-golden`: macOS 27.0 with SIP off and `-arm64e_preview_abi`, so yabai's scripting addition loads in its Dock just like on the host.
+Every checkout's hidden agent copy (`scripts/agent-app.sh`) is a headless tart macOS 27.0 VM (`wm-<hash>`, state in `/tmp/devkit-kuukan<hash>/`) cloned from `wm-golden` with SIP off and `-arm64e_preview_abi`, so yabai's scripting addition loads in its Dock just like on the host. It runs this checkout's configs, SpaceLink, and `spacesd` (built for the VM in a worktree, taken as is in the main checkout) with the host's `yabai`, `sketchybar`, and `skhd` binaries, plus a copy of Microsoft Edge locked signed-out by managed prefs and fixture todo lists from `fixtures/obsidian/` (real Obsidian notes never enter the VM).
+
+No window (except in `make dev-guided`, which refuses agent shells) and no VNC; the host cannot reach the guest over the network, so commands go through a shared-folder mailbox (`scripts/vm/runner.sh`). Nothing in the VM touches the host's bar, pointer, keyboard, or windows. Because tart's NAT gives outbound internet, never sign in to any real account inside the VM.
+
+## Daily use & driving the VM
+
+- **Lifecycle (`scripts/agent-app.sh`):** `start [--wait S] [--keep] [--window] | sync | restart | stop [--keep] | status | logs [svc] [n] | paths | clean`. `sync` re-stages configs/binaries and restarts all 4 services in ~3 s (the fast edit loop). `status` also lists every running VM with checkout path and idle time.
+- **Driving & inspecting (`scripts/ui`):**
+  - `snap [--bar] [name]` — prints the host PNG path (`--bar` crops to the bar + popups under it so text stays legible).
+  - `key CHORD` (e.g. `key alt+1`), `click X Y`, `rclick X Y`, `move X Y`, `bar-click ITEM`.
+  - `bar --query ITEM`, `yabai query --spaces`, `spacesd status`, `run CMD`, `logs [svc] [n]`.
+  - `until [--timeout S] CMD` — polls inside the guest in one mailbox round trip; proofs must use `until`, never `sleep` (`checks.toml` enforces this).
+- **Proof suite (`make proofs` / `scripts/prove [--wait S] [name...]`):** resets windows, extra spaces, user config, and SpaceLink `LSHandlers` between proofs, runs each script with a timeout (`PROOF_TIMEOUT_S`, default 180 s), checks all 4 services stayed up, saves a snap and (on failure) timestamped log+snap with all 4 service logs, and stops a VM it started on `EXIT`/`INT`/`TERM`.
+- **Slots, locking & timeouts:** Apple allows at most two running macOS VMs (4 GB each). `agent-app.sh start` and `provision-golden.sh` serialize slot/clone claims through `/tmp/devkit-kuukan-vm.lock`, and `sync` serializes per-VM staging through `$STATE/vm.lock`. Pass `--wait S` when both slots are busy; never stop another session's VM. Stop yours when done (`make stop`); an idle headless VM stops itself after 30 minutes (`AGENT_IDLE_MIN`, 0 to disable; guided windows never auto-reap). A guest command that overruns its timeout is killed by process group and returns 124 without wedging the mailbox.
+- **`explore-app` kit mapping:** `scripts/ui logs` works; there is no `scripts/seed` (only `fixtures/obsidian/`) and no `ui resize` (guest display is fixed at `1512x982`).
+
+## Out of VM reach (host-only checks)
+
+- Name dialogs of `alt+n` and `alt+r` (need an Automation grant; `scripts/ui spacesd create NAME` and `rename NAME` exercise the daemon path).
+- Second display (mirroring, hotplug, flap — offline logic is covered by `spacesd/tests/replay_test.c`, physical display behavior needs the host).
+- Display notch (`q`/`e` items sit centre in the VM).
+- Trackpad gestures, Bluetooth and battery hardware, `media-control` (host Homebrew script), and the theme switcher (runs the user's "Toggle Appearance" Shortcut).
 
 ## Rebuilding wm-golden from nothing
 
@@ -13,8 +34,8 @@ Only needed if `wm-golden` is gone (`tart list`). About 45 minutes, mostly downl
    - `echo admin | sudo -S nvram boot-args=-arm64e_preview_abi`
    - TCC Accessibility and Screen Recording for `/bin/bash` (the runner's process; see `provision-golden.sh` for the sqlite insert)
    - then `sudo shutdown -h now` from inside the guest (a host `tart stop` can lose the boot-args).
-5. `make golden`: everything else (LaunchAgent for the runner, passwordless sudo, fonts, Command Line Tools for `python3`, menu bar and Dock autohide, input grants, and a copy of the host's `/Applications/Microsoft Edge.app` for SpaceLink's proof, which must be installed on the host). Edge's policies (no sign-in or sync, no first-run, default-browser or restore prompts) are managed preferences, which macOS clears at each boot, so `scripts/vm/guest-up.sh` writes them on every start and sync. It is idempotent; rerun it after changing it. It needs one of the two VM slots, takes about half a minute on a provisioned image, and leaves the script's version in the guest's `~/.agent-golden`, which every clone carries and `scripts/agent-app.sh start` compares with its checkout's.
+5. `make golden`: installs LaunchAgent, passwordless sudo, fonts, Command Line Tools for `python3`, menu bar/Dock autohide, input grants, and the host's `/Applications/Microsoft Edge.app`. It is idempotent, acquires the VM slot lock, and writes `provision-golden.sh`'s hash to `~/.agent-golden` so `start` warns on drift.
 
-## Checking it
+## Checking a golden image
 
-`make agent && make proofs` from any checkout: the proofs pass on a healthy golden. `scripts/ui snap` and look at the PNG.
+Run `make agent && make proofs` from any checkout, then inspect the resulting PNGs.

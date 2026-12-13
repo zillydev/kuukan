@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "updated_at": "2026-12-12T20:00:00Z",
+  "sessions": {
+    "sess-alpha": {
+      "state": "running",
+      "window": 4821,
+      "cwd": "/Users/test/my/Dev/Personal/kuukan"
+    },
+    "sess-beta": {
+      "state": "unread",
+      "window": 5104,
+      "cwd": "/Users/test/my/Dev/Personal/claude-manager"
+    },
+    "sess-gamma": {
+      "state": "idle",
+      "window": 6200,
+      "cwd": "/Users/test/tmp"
+    },
+    "sess-delta": {
+      "state": "unread",
+      "window": null,
+      "cwd": "/Users/test/no-window"
+    }
+  }
+}

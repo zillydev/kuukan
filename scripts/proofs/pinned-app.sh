@@ -21,5 +21,6 @@ scripts/ui until 'test "$(yabai -m query --spaces --space | jq .index)" = 2' >/d
 scripts/ui key alt+t
 scripts/ui until 'yabai -m query --windows --window | jq -e ".app == \"TextEdit\" and .space == 1"' >/dev/null \
   || { echo "alt+t: focused $(scripts/ui run 'yabai -m query --windows --window | jq -c "{app,space}"'); $(scripts/ui logs spacesd 5)"; exit 1; }
-scripts/ui logs spacesd 20 | grep -q 'app: TextEdit (wid=' || { echo "spacesd did not find TextEdit's window"; exit 1; }
+logs="$(scripts/ui logs spacesd 20)"
+grep -q 'app: TextEdit (wid=' <<<"$logs" || { echo "spacesd did not find TextEdit's window"; exit 1; }
 echo "ok alt+t -> TextEdit focused on space 1"

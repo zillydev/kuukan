@@ -12,8 +12,9 @@ scripts/agent-app.sh sync >/dev/null
 scripts/ui run 'D=com.apple.LaunchServices/com.apple.launchservices.secure
 for s in http https; do defaults write $D LSHandlers -array-add "{LSHandlerURLScheme=$s;LSHandlerRoleAll=dev.zilly.kuukan.spacelink;LSHandlerPreferredVersions={LSHandlerRoleAll=\"-\";};}"; done
 for t in public.html public.xhtml; do defaults write $D LSHandlers -array-add "{LSHandlerContentType=$t;LSHandlerRoleAll=dev.zilly.kuukan.spacelink;LSHandlerPreferredVersions={LSHandlerRoleAll=\"-\";};}"; done
-killall lsd'
-scripts/ui until 'osascript -l JavaScript -e "ObjC.import(\"AppKit\"); \$.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL(\$.NSURL.URLWithString(\"https://example.com\")).path.js" | grep -q /Applications/SpaceLink.app' \
+killall lsd
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f ~/Applications/SpaceLink.app'
+scripts/ui until 'out="$(osascript -l JavaScript -e "ObjC.import(\"AppKit\"); \$.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL(\$.NSURL.URLWithString(\"https://example.com\")).path.js")"; grep -q /Applications/SpaceLink.app <<<"$out"' \
   || { echo "SpaceLink is not the default web browser"; exit 1; }
 
 # Pages with known titles, over http and without the internet.
@@ -31,7 +32,7 @@ link() {
   scripts/ui run "rm -f /tmp/sl-trace; open http://127.0.0.1:8765/$page.html"
   scripts/ui until --timeout 30 "yabai -m query --windows --window | jq -e '.app == \"Microsoft Edge\" and .space == $space and (.title | startswith(\"sl-$page\"))'" >/dev/null \
     || { echo "$page: no focused Edge window showing it on space $space: $(scripts/ui run 'yabai -m query --windows | jq -c ".[] | {app, space, title}"')"; exit 1; }
-  scripts/ui until "log show --last 1m --predicate 'subsystem == \"dev.zilly.kuukan.spacelink\"' | tail -1 | grep -q '\] $route for 1 link'" \
+  scripts/ui until "last=\"\$(log show --last 1m --predicate 'subsystem == \"dev.zilly.kuukan.spacelink\"' | tail -1)\"; grep -q '\\] $route for 1 link' <<<\"\$last\"" \
     || { echo "$page: SpaceLink did not route it as $route: $(scripts/ui run "log show --last 1m --predicate 'subsystem == \"dev.zilly.kuukan.spacelink\"' | tail -3")"; exit 1; }
   scripts/ui run 'test ! -s /tmp/sl-trace' >/dev/null || { echo "$page: the Space changed: $(scripts/ui run 'tr "\n" " " </tmp/sl-trace')"; exit 1; }
 }

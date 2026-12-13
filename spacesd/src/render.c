@@ -177,8 +177,7 @@ void render(bool full) {
     if (!down_logged) logln("bar: unreachable, will repaint on recovery");
     down_logged = true;
     render_reset();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
-                   dispatch_get_main_queue(), ^{ render(true); });
+    spacesd_after_ms(1000, ^{ render(true); });
   } else if (down_logged) {
     down_logged = false;
     logln("bar: recovered");
