@@ -71,7 +71,19 @@ Rather than fighting macOS dialogs and sidebars with a rigid tiling tree, `kuuka
 - **`alt` + left-click drag** moves any window from anywhere inside it; **`alt` + right-click drag** (two-finger click-drag on a trackpad) resizes from anywhere without aiming for window edges.
 - **`shift+alt+1`…`0`** sends the focused window to another space (or toggles it to the second display if already there).
 
-### 7. Quiet-until-clicked status popups
+### 7. Theater mode without losing agent radar
+
+![Theater mode centering a borderless video player over a black backdrop while keeping spaces, agent badges, pinned apps, and clock visible in SketchyBar](docs/assets/theater-mode.jpg)
+
+*Space 3 (`anime`) in Theater mode with `mpv` centered over a solid-black backdrop while Space 1 (`ccm`) glows orange with `󰚩` waiting for input and Space 2 (`desk`) stays green in the background.*
+
+Native macOS fullscreen hides SketchyBar, which blinds you to agent status on other spaces. Pressing **`shift+alt+f`** toggles Theater mode for the active space and display:
+
+- Maximizes and centers the focused window below SketchyBar (re-querying after aspect-ratio-locked players like `mpv` clamp their bounds), saving its previous frame for toggle-off.
+- Places a solid-black, click-absorbing backdrop behind all windows and behind the transparent bar strip, pinned strictly to that space so switching away with `alt+1`…`0` drops straight back into your normal desktop and full bar.
+- Trims SketchyBar on that display down to spaces (with session badges), pinned apps, and the clock until you manually press **`shift+alt+f`** again.
+
+### 8. Quiet-until-clicked status popups
 
 Everything else stays unobtrusive in the notch-aware bar until you click it: Markdown todo checklists (`Doing` + `To-do`), now-playing media controls, volume + battery + Bluetooth headphone battery (including Sony RFCOMM V2 battery reads), a month calendar, and a one-click light/dark theme toggle.
 
@@ -116,7 +128,7 @@ Everything else stays unobtrusive in the notch-aware bar until you click it: Mar
                └── Accessibility           ──► pinned-app focus & Dock badges
 ```
 
-See [docs/specs/2026-08-30-spacesd-design.md](docs/specs/2026-08-30-spacesd-design.md), [docs/spacesd-invariants.md](docs/spacesd-invariants.md), and [docs/specs/2026-12-05-spacelink-design.md](docs/specs/2026-12-05-spacelink-design.md) for architecture and invariants.
+See [docs/specs/2026-08-30-spacesd-design.md](docs/specs/2026-08-30-spacesd-design.md), [docs/spacesd-invariants.md](docs/spacesd-invariants.md), [docs/specs/2026-12-05-spacelink-design.md](docs/specs/2026-12-05-spacelink-design.md), and [docs/specs/2026-12-13-theater-mode-design.md](docs/specs/2026-12-13-theater-mode-design.md) for architecture and invariants.
 
 ## Prerequisites
 
@@ -211,7 +223,8 @@ make apply
   },
   "hotkeys": {
     "focus_pinned": "alt - g",
-    "maximize": "alt - f"
+    "maximize": "alt - f",
+    "theater": "shift + alt - f"
   },
   "link_router": {
     "enabled": false,
@@ -236,6 +249,7 @@ Each entry in `widgets.todos` reads a Markdown checklist with optional `## Doing
 | `alt + n` / `alt + r` / `alt + w` | Create named space / rename current space / destroy current space |
 | `shift + alt + h` / `l` | Move current space (and its mirror) left / right |
 | `alt + f` | Maximize focused window vertically below the bar |
+| `shift + alt + f` | Toggle Theater mode on the active space (maximize & center window over black backdrop, minimal bar) |
 | `alt + left-click drag` | Move window under cursor |
 | `alt + right-click drag` | Resize window under cursor (two-finger click-drag on trackpad) |
 | `ctrl + alt + cmd + r` | Restart yabai |
