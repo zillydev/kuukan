@@ -1,4 +1,5 @@
 #include "mirror.h"
+#include "autofocus.h"
 #include "state.h"
 #include "render.h"
 #include "bar.h"
@@ -28,6 +29,7 @@ static bool g_disc_repass = false;
 static uint64_t g_reconfig_seq = 0;
 
 void mirror_init_displays(int ndisplays) { g_prev_ndisp = ndisplays; }
+bool mirror_busy(void) { return g_connecting || g_reconfig_pending; }
 
 static void snapshot_mirror_windows(void) {
   rebuild_windows();
@@ -134,6 +136,7 @@ void sync_now(void) {
   render(false);
   mirrors_persist();
 
+  if (changed) autofocus_space_sync();
   if (changed && g_ndisplays >= 2) mirror_check();
   if (g_ndisplays >= 2 && !g_reconfig_pending) {
     snapshot_mirror_windows();
@@ -174,6 +177,7 @@ void full_resync(const char* why) {
   }
   papp_reset();
   papp_poll();
+  autofocus_space_sync();
   if (g_ndisplays >= 2) mirror_check();
   if (g_ndisplays >= 2 && !g_reconfig_pending) {
     snapshot_mirror_windows();

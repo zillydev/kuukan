@@ -42,10 +42,22 @@ bool sls_window_is_front(uint32_t wid);
 void sls_window_make_key(uint32_t wid);
 // Activate app + make window key via Accessibility (needs the permission).
 bool sls_window_ax_focus(pid_t pid, uint32_t wid);
+// Same as sls_window_ax_focus, but refuses (returns false) if the window is minimized.
+bool sls_window_ax_focus_visible(pid_t pid, uint32_t wid);
 // True if this process holds Accessibility permission.
 bool sls_ax_trusted(void);
 // Add this process to the Accessibility list and show the grant prompt.
 bool sls_ax_prompt(void);
+// Normal on-screen windows on sid in front-to-back z-order (excludes self_pid and non-layer-0).
+struct zwin;
+int sls_space_windows_zorder(uint64_t sid, pid_t front_pid, pid_t self_pid,
+                             struct zwin* out, int cap);
+// Single-app Accessibility observer on the currently frontmost process.
+// Returns true once app-level notifications are subscribed (false if the app's AX server is not ready yet).
+// wid is the affected window's CGWindowID when known (0 otherwise).
+typedef void (*sls_ax_win_cb)(pid_t pid, uint32_t wid, const char* kind);
+bool sls_ax_watch_pid(pid_t pid, sls_ax_win_cb cb);
+void sls_ax_unwatch(void);
 // Dock icon titles + badges via Accessibility. Returns the count, or -1
 // without the permission or a Dock process.
 struct dock_badge;

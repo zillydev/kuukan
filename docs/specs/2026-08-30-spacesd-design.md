@@ -117,8 +117,9 @@ spacesd/
   src/render.c/.h      diffed space-item rendering and pinned-app badge poller
   src/mirror.c/.h      multi-display mirroring, sync/resync, display reconfig lifecycle
   src/actions.c/.h     control command handlers (focus, send, app, create, destroy, move, rename, status)
-  src/skylight.c/.h    SLS externs + notification/query/window-iterator wrappers, AX focus and Dock badges
-  src/workspace.m/.h   NSWorkspace fallbacks + wake + app-name-for-pid
+  src/autofocus.c/.h   active-app window-close/minimize auto-focus to topmost remaining window on active Space
+  src/skylight.c/.h    SLS externs + notification/query/window-iterator wrappers, AX observer/focus, Dock badges
+  src/workspace.m/.h   NSWorkspace observers (space/wake/app lifecycle) + backdrop panels + app-name-for-pid
   src/bar.c/.h         sketchybar wire sender
   src/yabai_ipc.c/.h   yabai socket client, SA socket sender, and jsmn query parsers
   src/ccm.c/.h         kqueue watcher + jsmn parse
@@ -128,7 +129,7 @@ spacesd/
   src/colors.h         space and pinned-app palette and colour policy
   vendor/jsmn.h
   tests/test.c         unit & config/JSON contract tests (ASan+UBSan, make test)
-  tests/replay_test.c  virtual-clock mirror.c & render.c replay tests (ASan+UBSan, make test)
+  tests/replay_test.c  virtual-clock mirror.c, render.c & autofocus.c replay tests (ASan+UBSan, make test)
   scripts/             create/rename prompts, setup-codesign.sh
   launchd/dev.zilly.spacesd.plist.in
   makefile             clang -std=c99 -O2 -Wall -Wextra -Werror; signs with spacesd-selfsign when present

@@ -68,6 +68,26 @@ enum theater_bar_mode {
   THEATER_BAR_ALL_THEATER = 2,
 };
 
+struct zwin {
+  uint32_t wid;
+  pid_t pid;
+  bool is_front;
+};
+
+struct autofocus_state {
+  uint64_t active_sid;
+  pid_t front_pid;
+  bool had_window;
+  pid_t terminating_pid;
+
+  bool pending;
+  uint64_t pending_seq;
+  uint64_t pending_sid;
+  pid_t pending_pid;
+  uint64_t pending_gen;
+  uint64_t pending_app_gen;
+};
+
 void buf_appendf(char* buf, size_t cap, size_t* off, const char* fmt, ...)
     __attribute__((format(printf, 4, 5)));
 void pair_spaces(struct sp* sp, int nsp, int ndisplays);
@@ -84,3 +104,24 @@ bool theater_remove(struct theater_entry* tbl, int* n, const char* uuid, struct 
 enum theater_bar_mode theater_bar_plan(const struct sp* sp, int nsp, int ndisplays,
                                        const struct theater_entry* tbl, int ntbl,
                                        char* normal_csv, size_t csv_cap);
+
+bool autofocus_has_front_window(const struct zwin* zlist, int nz, pid_t front_pid,
+                                const uint32_t* skip_wids, int nskip);
+int autofocus_pick_candidates(const struct zwin* zlist, int nz,
+                              pid_t front_pid, pid_t self_pid,
+                              const uint32_t* skip_wids, int nskip,
+                              struct zwin* out, int cap);
+void autofocus_on_space_sync(struct autofocus_state* st, uint64_t active_sid,
+                             pid_t front_pid, bool has_window);
+void autofocus_on_app_activated(struct autofocus_state* st, uint64_t active_sid,
+                                pid_t front_pid, bool has_window);
+void autofocus_on_app_terminated(struct autofocus_state* st, pid_t pid);
+void autofocus_on_app_hidden(struct autofocus_state* st, pid_t pid);
+bool autofocus_on_window_event(struct autofocus_state* st,
+                               uint64_t active_sid, pid_t front_pid, pid_t self_pid,
+                               bool app_alive, bool busy, bool has_window,
+                               uint64_t gen, uint64_t app_gen, uint64_t* out_seq);
+bool autofocus_should_focus_on_settle(struct autofocus_state* st, uint64_t seq,
+                                      uint64_t active_sid, pid_t front_pid, pid_t self_pid,
+                                      bool app_alive, bool busy, bool has_window,
+                                      uint64_t gen, uint64_t app_gen);

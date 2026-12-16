@@ -11,6 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../src/autofocus.h"
 #include "../src/bar.h"
 #include "../src/ccm.h"
 #include "../src/colors.h"
@@ -21,6 +22,7 @@
 #include "../src/render.h"
 #include "../src/skylight.h"
 #include "../src/state.h"
+#include "../src/workspace.h"
 #include "../src/yabai_ipc.h"
 
 // ---- Shared daemon globals expected by mirror.c and render.c ----
@@ -118,6 +120,17 @@ static int v_destroys = 0;
 static char v_destroyed_uuids[32][40];
 static int v_moves = 0;
 
+// Virtual frontmost app + AX focus recorder for autofocus replay tests.
+static pid_t v_front_pid = 0;
+static bool v_front_alive = true;
+static bool v_ax_trusted = true;
+static pid_t v_watched_pid = 0;
+static int v_ax_watch_lag = 0;
+static uint32_t v_reject_wid = 0;
+static uint32_t v_ax_focus_wids[32];
+static pid_t v_ax_focus_pids[32];
+static int v_nax_focus = 0;
+
 // Fake bar wire recorder
 static char v_bar_cur[8192];
 static size_t v_bar_len = 0;
@@ -212,11 +225,26 @@ static int world_add_space(int display, const char* uuid, bool visible) {
   return sp_by_uuid(uuid);
 }
 
-static void world_add_win(uint32_t wid, uint64_t sid) {
+static void world_add_win_pid(uint32_t wid, uint64_t sid, pid_t pid) {
   assert(g_nwin < MAX_WINDOWS);
   g_win[g_nwin].wid = wid;
   g_win[g_nwin].sid = sid;
+  g_win[g_nwin].pid = pid;
   g_nwin++;
+}
+
+static void world_add_win(uint32_t wid, uint64_t sid) {
+  world_add_win_pid(wid, sid, 1000);
+}
+
+static void world_remove_win(uint32_t wid) {
+  for (int i = 0; i < g_nwin; i++) {
+    if (g_win[i].wid == wid) {
+      for (int k = i; k + 1 < g_nwin; k++) g_win[k] = g_win[k + 1];
+      g_nwin--;
+      return;
+    }
+  }
 }
 
 static void world_set_visible(int display, const char* uuid) {
@@ -253,8 +281,17 @@ static void world_reset(const char* pairs_file) {
   v_nsa_switches = 0;
   v_destroys = 0;
   v_moves = 0;
+  v_front_pid = 0;
+  v_front_alive = true;
+  v_ax_trusted = true;
+  v_watched_pid = 0;
+  v_ax_watch_lag = 0;
+  v_reject_wid = 0;
+  v_nax_focus = 0;
+  g_app_gen = 0;
   render_reset();
   mirror_init_displays(1);
+  autofocus_init();
 }
 
 // ---- Stubs for state.h / skylight.h / yabai_ipc.h ----
@@ -345,7 +382,48 @@ void theater_sync_spaces(void) {
 
 uint64_t SLSGetActiveSpace(int cid) { (void)cid; return v_active_sid; }
 int sls_dock_badges(struct dock_badge* out, int max) { (void)out; (void)max; return 0; }
-bool sls_ax_trusted(void) { return true; }
+bool sls_ax_trusted(void) { return v_ax_trusted; }
+
+int sls_space_windows_zorder(uint64_t sid, pid_t front_pid, pid_t self_pid,
+                             struct zwin* out, int cap) {
+  int n = 0;
+  for (int i = 0; i < g_nwin && n < cap; i++) {
+    if (g_win[i].sid != sid || g_win[i].pid == self_pid) continue;
+    out[n].wid = g_win[i].wid;
+    out[n].pid = g_win[i].pid;
+    out[n].is_front = (g_win[i].pid == front_pid);
+    n++;
+  }
+  return n;
+}
+
+bool sls_ax_watch_pid(pid_t pid, sls_ax_win_cb cb) {
+  (void)cb;
+  if (v_ax_watch_lag > 0) {
+    v_ax_watch_lag--;
+    return false;
+  }
+  v_watched_pid = pid;
+  return true;
+}
+
+void sls_ax_unwatch(void) { v_watched_pid = 0; }
+
+bool sls_window_ax_focus_visible(pid_t pid, uint32_t wid) {
+  if (!v_ax_trusted || wid == v_reject_wid) return false;
+  if (v_nax_focus < 32) {
+    v_ax_focus_pids[v_nax_focus] = pid;
+    v_ax_focus_wids[v_nax_focus] = wid;
+    v_nax_focus++;
+  }
+  v_front_pid = pid;
+  return true;
+}
+
+pid_t workspace_frontmost_pid(void) { return v_front_pid; }
+bool workspace_app_is_active_alive(pid_t pid) {
+  return pid > 0 && pid == v_front_pid && v_front_alive;
+}
 
 bool yabai_sa_space_switch(uint64_t sid) {
   if (v_nsa_switches < 32) v_sa_switches[v_nsa_switches++] = sid;
@@ -705,6 +783,180 @@ static void test_theater_bar_single_and_dual_display(const char* pairs_file) {
   printf("ok    replay: theater bar visibility across space switch, recovery, dual display, and destroy\n");
 }
 
+static void test_autofocus_close_and_guards(const char* pairs_file) {
+  // 1. Active app closes its last window on active space (while keeping another window on space 3)
+  //    -> focuses topmost remaining window on space 2 after settle, then chain-closes to third window.
+  world_reset(pairs_file);
+  g_ndisplays = 1;
+  world_add_space(1, "p1", false);
+  int g1 = world_add_space(1, "g1", true);
+  int g2 = world_add_space(1, "g2", false);
+  uint64_t sid1 = g_sp[g1].sid;
+  uint64_t sid2 = g_sp[g2].sid;
+  v_active_sid = sid1;
+
+  // Z-order on sid1: pid 100 (wid 101), pid 200 (wid 201), pid 300 (wid 301).
+  // pid 100 also has wid 102 on sid2.
+  world_add_win_pid(101, sid1, 100);
+  world_add_win_pid(201, sid1, 200);
+  world_add_win_pid(301, sid1, 300);
+  world_add_win_pid(102, sid2, 100);
+
+  v_front_pid = 100;
+  autofocus_app_activated(100);
+  assert(v_watched_pid == 100);
+
+  // Closing wid 101 leaves pid 100 with 0 windows on sid1 (wid 102 still on sid2).
+  // Even if wid 101 is still fading out in WindowServer, passing its wid triggers in 50ms.
+  autofocus_window_event(100, 101, "destroyed");
+  clock_advance(30);
+  assert(v_nax_focus == 0); // still inside 50ms settle window
+  clock_advance(30);
+  assert(v_nax_focus == 1);
+  assert(v_ax_focus_pids[0] == 200 && v_ax_focus_wids[0] == 201);
+  world_remove_win(101);
+
+  // Chain close: macOS activates pid 200, then pid 200 closes wid 201 -> focuses pid 300 (wid 301).
+  autofocus_app_activated(200);
+  world_remove_win(201);
+  autofocus_window_event(200, 201, "destroyed");
+  clock_advance(60);
+  assert(v_nax_focus == 2);
+  assert(v_ax_focus_pids[1] == 300 && v_ax_focus_wids[1] == 301);
+
+  // Empty space guard: pid 300 closes last window on sid1 -> no remaining window, no-op.
+  autofocus_app_activated(300);
+  world_remove_win(301);
+  autofocus_window_event(300, 301, "destroyed");
+  clock_advance(60);
+  assert(v_nax_focus == 2);
+
+  // 2. Fallback animation lag recheck (when departing wid is unknown = 0): minimize notification
+  //    arrives while window is still on-screen; once it orders out at 200ms, focus fires without
+  //    stacking an extra settle delay.
+  world_reset(pairs_file);
+  g_ndisplays = 1;
+  world_add_space(1, "p1", false);
+  g1 = world_add_space(1, "g1", true);
+  sid1 = g_sp[g1].sid;
+  v_active_sid = sid1;
+  world_add_win_pid(401, sid1, 400);
+  world_add_win_pid(501, sid1, 500);
+  v_front_pid = 400;
+  autofocus_app_activated(400);
+  autofocus_window_event(400, 0, "miniaturized"); // wid unknown, still on-screen at t=0
+  clock_advance(190);
+  world_remove_win(401); // animation completes and orders window out
+  clock_advance(20);     // next 25ms tick (t=200ms) sees order-out and focuses immediately
+  assert(v_nax_focus == 1 && v_ax_focus_wids[0] == 501);
+
+  // 3. Multi-window same app: closing 1 of 2 windows on sid1 must NOT steal focus.
+  world_reset(pairs_file);
+  g_ndisplays = 1;
+  world_add_space(1, "p1", false);
+  g1 = world_add_space(1, "g1", true);
+  sid1 = g_sp[g1].sid;
+  v_active_sid = sid1;
+  world_add_win_pid(101, sid1, 100);
+  world_add_win_pid(102, sid1, 100);
+  world_add_win_pid(201, sid1, 200);
+  v_front_pid = 100;
+  autofocus_app_activated(100);
+  world_remove_win(101);
+  autofocus_window_event(100, 101, "destroyed");
+  clock_advance(300);
+  assert(v_nax_focus == 0);
+
+  // 4. Guards: quitting app, space switch mid-settle, display reconfig, shadow mode, windowless activation,
+  //    unfocusable top candidate fallthrough.
+  world_reset(pairs_file);
+  g_ndisplays = 1;
+  world_add_space(1, "p1", false);
+  g1 = world_add_space(1, "g1", true);
+  g2 = world_add_space(1, "g2", false);
+  sid1 = g_sp[g1].sid;
+  sid2 = g_sp[g2].sid;
+  v_active_sid = sid1;
+  world_add_win_pid(101, sid1, 100);
+  world_add_win_pid(201, sid1, 200);
+  world_add_win_pid(301, sid1, 300);
+  v_front_pid = 100;
+  autofocus_app_activated(100);
+  world_remove_win(101);
+  autofocus_window_event(100, 101, "destroyed");
+  clock_advance(25);
+  autofocus_app_terminated(100); // Cmd+Q terminates during settle
+  clock_advance(60);
+  assert(v_nax_focus == 0);
+
+  // Space switch mid-settle cancels auto-focus.
+  world_add_win_pid(101, sid1, 100);
+  v_front_pid = 100;
+  autofocus_app_activated(100);
+  world_remove_win(101);
+  autofocus_window_event(100, 101, "destroyed");
+  clock_advance(25);
+  world_set_visible(1, "g2");
+  v_active_sid = sid2;
+  sync_now();
+  clock_advance(60);
+  assert(v_nax_focus == 0);
+
+  // Display reconfiguration suppresses auto-focus.
+  world_set_visible(1, "g1");
+  v_active_sid = sid1;
+  world_add_win_pid(101, sid1, 100);
+  sync_now();
+  on_display_reconfig(1, 0, NULL);
+  world_remove_win(101);
+  autofocus_window_event(100, 101, "destroyed");
+  clock_advance(60);
+  assert(v_nax_focus == 0);
+  clock_advance(1600); // settle reconfig debounce
+
+  // Shadow mode suppresses auto-focus.
+  g_shadow = true;
+  world_add_win_pid(101, sid1, 100);
+  autofocus_app_activated(100);
+  world_remove_win(101);
+  autofocus_window_event(100, 101, "destroyed");
+  clock_advance(60);
+  assert(v_nax_focus == 0);
+  g_shadow = false;
+
+  // Unfocusable top candidate (wid 201) falls through to wid 301.
+  v_reject_wid = 201;
+  world_add_win_pid(101, sid1, 100);
+  autofocus_app_activated(100);
+  world_remove_win(101);
+  autofocus_window_event(100, 101, "destroyed");
+  clock_advance(60);
+  assert(v_nax_focus == 1 && v_ax_focus_wids[0] == 301 && v_ax_focus_pids[0] == 300);
+
+  // Freshly launched app whose AX server is not ready yet retries with backoff and tracks windows.
+  world_reset(pairs_file);
+  g_ndisplays = 1;
+  world_add_space(1, "p1", false);
+  g1 = world_add_space(1, "g1", true);
+  sid1 = g_sp[g1].sid;
+  v_active_sid = sid1;
+  world_add_win_pid(201, sid1, 200);
+  v_front_pid = 100;
+  v_ax_watch_lag = 2; // first 2 watch attempts return kAXErrorCannotComplete
+  autofocus_app_activated(100);
+  assert(v_watched_pid == 0);
+  clock_advance(200);
+  world_add_win_pid(101, sid1, 100); // window maps while AX retries
+  clock_advance(400);
+  assert(v_watched_pid == 100);
+  world_remove_win(101);
+  autofocus_window_event(100, 101, "destroyed");
+  clock_advance(60);
+  assert(v_nax_focus == 1 && v_ax_focus_wids[0] == 201 && v_ax_focus_pids[0] == 200);
+
+  printf("ok    replay: autofocus on close/minimize, chain close, and all guards\n");
+}
+
 int main(void) {
   char tmpl[] = "/tmp/spacesd_replay_pairs_XXXXXX";
   int fd = mkstemp(tmpl);
@@ -718,6 +970,7 @@ int main(void) {
   test_display_disconnect_and_deferred_retry(tmpl);
   test_orphan_mirror_sweep(tmpl);
   test_theater_bar_single_and_dual_display(tmpl);
+  test_autofocus_close_and_guards(tmpl);
 
   clock_clear();
   unlink(tmpl);

@@ -423,6 +423,85 @@ static void test_config(void) {
   assert(strcmp(from_file.colors.subtext, def.colors.subtext) == 0);
 }
 
+static void test_autofocus_model(void) {
+  struct zwin z[] = {
+    {.wid = 10, .pid = 500, .is_front = true},
+    {.wid = 20, .pid = 999, .is_front = false}, // self_pid (backdrop)
+    {.wid = 30, .pid = 600, .is_front = false},
+    {.wid = 40, .pid = 700, .is_front = false},
+  };
+  assert(autofocus_has_front_window(z, 4, 500, NULL, 0));
+  // PSN match counts as front even when PWA helper pid differs from front_pid.
+  assert(autofocus_has_front_window(z, 4, 501, NULL, 0));
+  assert(!autofocus_has_front_window(z + 1, 3, 500, NULL, 0));
+  // Departing wid is excluded immediately even while still fading out in WindowServer.
+  uint32_t skip[] = {10};
+  assert(!autofocus_has_front_window(z, 4, 500, skip, 1));
+
+  struct zwin cands[4];
+  int nc = autofocus_pick_candidates(z, 4, 500, 999, NULL, 0, cands, 4);
+  assert(nc == 2);
+  assert(cands[0].wid == 30 && cands[0].pid == 600);
+  assert(cands[1].wid == 40 && cands[1].pid == 700);
+  uint32_t skip_cand[] = {30};
+  nc = autofocus_pick_candidates(z, 4, 500, 999, skip_cand, 1, cands, 4);
+  assert(nc == 1 && cands[0].wid == 40);
+
+  struct autofocus_state st = {0};
+  uint64_t seq = 0;
+
+  // Activating an app with no window on this space must not fire on later AX events.
+  autofocus_on_app_activated(&st, 100, 500, false);
+  assert(!autofocus_on_window_event(&st, 100, 500, 999, true, false, false, 1, 1, &seq));
+
+  // Once the app has a window on the active space, losing it arms a settle sequence.
+  assert(!autofocus_on_window_event(&st, 100, 500, 999, true, false, true, 1, 1, &seq));
+  assert(st.had_window);
+  assert(autofocus_on_window_event(&st, 100, 500, 999, true, false, false, 1, 1, &seq));
+  assert(st.pending && seq > 0);
+  // Duplicate notification while already armed does not re-arm.
+  assert(!autofocus_on_window_event(&st, 100, 500, 999, true, false, false, 1, 1, &seq));
+  // Wrong sequence is ignored without clearing pending.
+  assert(!autofocus_should_focus_on_settle(&st, seq + 99, 100, 500, 999, true, false, false, 1, 1));
+  assert(st.pending);
+  // Matching settle succeeds and clears pending + had_window.
+  assert(autofocus_should_focus_on_settle(&st, seq, 100, 500, 999, true, false, false, 1, 1));
+  assert(!st.pending && !st.had_window);
+
+  // Guards on settle: termination, hide, space change, gen/app_gen bump, busy, window replacement.
+  autofocus_on_app_activated(&st, 100, 500, true);
+  assert(autofocus_on_window_event(&st, 100, 500, 999, true, false, false, 2, 3, &seq));
+  autofocus_on_app_terminated(&st, 500);
+  assert(!autofocus_should_focus_on_settle(&st, seq, 100, 500, 999, true, false, false, 2, 3));
+
+  autofocus_on_app_activated(&st, 100, 501, true);
+  assert(autofocus_on_window_event(&st, 100, 501, 999, true, false, false, 2, 3, &seq));
+  autofocus_on_app_hidden(&st, 501);
+  assert(!autofocus_should_focus_on_settle(&st, seq, 100, 501, 999, true, false, false, 2, 3));
+
+  autofocus_on_app_activated(&st, 100, 501, true);
+  assert(autofocus_on_window_event(&st, 100, 501, 999, true, false, false, 2, 3, &seq));
+  assert(!autofocus_should_focus_on_settle(&st, seq, 100, 501, 999, true, false, false, 3, 3));
+
+  autofocus_on_app_activated(&st, 100, 501, true);
+  assert(autofocus_on_window_event(&st, 100, 501, 999, true, false, false, 2, 3, &seq));
+  assert(!autofocus_should_focus_on_settle(&st, seq, 100, 501, 999, true, false, false, 2, 4));
+
+  autofocus_on_app_activated(&st, 100, 501, true);
+  assert(autofocus_on_window_event(&st, 100, 501, 999, true, false, false, 2, 3, &seq));
+  assert(!autofocus_should_focus_on_settle(&st, seq, 100, 501, 999, true, true, false, 2, 3));
+
+  autofocus_on_app_activated(&st, 100, 501, true);
+  assert(autofocus_on_window_event(&st, 100, 501, 999, true, false, false, 2, 3, &seq));
+  assert(!autofocus_should_focus_on_settle(&st, seq, 100, 501, 999, true, false, true, 2, 3));
+  assert(st.had_window);
+
+  // Space switch before sync re-baselines without arming.
+  autofocus_on_space_sync(&st, 100, 501, true);
+  assert(!autofocus_on_window_event(&st, 200, 501, 999, true, false, false, 2, 3, &seq));
+  assert(st.active_sid == 200 && !st.had_window);
+}
+
 static void test_proc(void) {
   char self[PROC_PIDPATHINFO_MAXSIZE];
   assert(proc_pidpath(getpid(), self, sizeof(self)) > 0);
@@ -436,6 +515,7 @@ int main(void) {
   test_yabai_json();
   test_bar_builder();
   test_model();
+  test_autofocus_model();
   test_ccm();
   test_papp_and_colors();
   test_config();

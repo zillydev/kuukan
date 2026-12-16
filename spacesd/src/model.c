@@ -206,3 +206,145 @@ enum theater_bar_mode theater_bar_plan(const struct sp* sp, int nsp, int ndispla
   }
   return THEATER_BAR_PARTIAL;
 }
+
+static bool wid_in_list(uint32_t wid, const uint32_t* list, int n) {
+  for (int i = 0; i < n; i++) if (list[i] == wid) return true;
+  return false;
+}
+
+bool autofocus_has_front_window(const struct zwin* zlist, int nz, pid_t front_pid,
+                                const uint32_t* skip_wids, int nskip) {
+  if (front_pid <= 0) return false;
+  for (int i = 0; i < nz; i++) {
+    if (wid_in_list(zlist[i].wid, skip_wids, nskip)) continue;
+    if (zlist[i].is_front || zlist[i].pid == front_pid) return true;
+  }
+  return false;
+}
+
+int autofocus_pick_candidates(const struct zwin* zlist, int nz,
+                              pid_t front_pid, pid_t self_pid,
+                              const uint32_t* skip_wids, int nskip,
+                              struct zwin* out, int cap) {
+  int n = 0;
+  for (int i = 0; i < nz && n < cap; i++) {
+    if (zlist[i].wid == 0 || zlist[i].pid <= 0) continue;
+    if (wid_in_list(zlist[i].wid, skip_wids, nskip)) continue;
+    if (zlist[i].pid == self_pid || zlist[i].pid == front_pid || zlist[i].is_front)
+      continue;
+    out[n++] = zlist[i];
+  }
+  return n;
+}
+
+void autofocus_on_space_sync(struct autofocus_state* st, uint64_t active_sid,
+                             pid_t front_pid, bool has_window) {
+  st->pending = false;
+  st->pending_seq++;
+  st->active_sid = active_sid;
+  st->front_pid = front_pid;
+  st->had_window = (front_pid > 0 && has_window);
+}
+
+void autofocus_on_app_activated(struct autofocus_state* st, uint64_t active_sid,
+                                pid_t front_pid, bool has_window) {
+  st->pending = false;
+  st->pending_seq++;
+  st->terminating_pid = 0;
+  st->active_sid = active_sid;
+  st->front_pid = front_pid;
+  st->had_window = (front_pid > 0 && has_window);
+}
+
+void autofocus_on_app_terminated(struct autofocus_state* st, pid_t pid) {
+  if (pid <= 0) return;
+  st->terminating_pid = pid;
+  if (pid == st->front_pid || pid == st->pending_pid) {
+    st->pending = false;
+    st->pending_seq++;
+    st->had_window = false;
+  }
+}
+
+void autofocus_on_app_hidden(struct autofocus_state* st, pid_t pid) {
+  if (pid <= 0) return;
+  if (pid == st->front_pid || pid == st->pending_pid) {
+    st->pending = false;
+    st->pending_seq++;
+    st->had_window = false;
+  }
+}
+
+bool autofocus_on_window_event(struct autofocus_state* st,
+                               uint64_t active_sid, pid_t front_pid, pid_t self_pid,
+                               bool app_alive, bool busy, bool has_window,
+                               uint64_t gen, uint64_t app_gen, uint64_t* out_seq) {
+  if (busy || !app_alive || front_pid <= 0 || front_pid == self_pid
+      || front_pid == st->terminating_pid) {
+    st->pending = false;
+    st->pending_seq++;
+    if (!app_alive || front_pid <= 0 || front_pid == self_pid
+        || front_pid == st->terminating_pid)
+      st->had_window = false;
+    return false;
+  }
+  // Space or front app changed before its observer/sync ran: re-baseline instead of firing.
+  if (active_sid != st->active_sid || front_pid != st->front_pid) {
+    st->pending = false;
+    st->pending_seq++;
+    st->active_sid = active_sid;
+    st->front_pid = front_pid;
+    st->had_window = has_window;
+    return false;
+  }
+  if (has_window) {
+    st->had_window = true;
+    if (st->pending) {
+      st->pending = false;
+      st->pending_seq++;
+    }
+    return false;
+  }
+  if (!st->had_window) return false;
+  if (st->pending && st->pending_sid == active_sid && st->pending_pid == front_pid
+      && st->pending_gen == gen && st->pending_app_gen == app_gen)
+    return false;
+
+  st->pending = true;
+  st->pending_seq++;
+  st->pending_sid = active_sid;
+  st->pending_pid = front_pid;
+  st->pending_gen = gen;
+  st->pending_app_gen = app_gen;
+  if (out_seq) *out_seq = st->pending_seq;
+  return true;
+}
+
+bool autofocus_should_focus_on_settle(struct autofocus_state* st, uint64_t seq,
+                                      uint64_t active_sid, pid_t front_pid, pid_t self_pid,
+                                      bool app_alive, bool busy, bool has_window,
+                                      uint64_t gen, uint64_t app_gen) {
+  if (!st->pending || seq != st->pending_seq) return false;
+  st->pending = false;
+  if (busy || !app_alive) return false;
+  if (front_pid <= 0 || front_pid == self_pid || front_pid == st->terminating_pid) {
+    st->had_window = false;
+    return false;
+  }
+  if (active_sid != st->pending_sid || front_pid != st->pending_pid) {
+    st->active_sid = active_sid;
+    st->front_pid = front_pid;
+    st->had_window = has_window;
+    return false;
+  }
+  if (gen != st->pending_gen || app_gen != st->pending_app_gen) {
+    st->had_window = has_window;
+    return false;
+  }
+  if (has_window) {
+    st->had_window = true;
+    return false;
+  }
+  st->had_window = false;
+  return true;
+}

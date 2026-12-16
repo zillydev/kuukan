@@ -3,9 +3,24 @@
 #include "workspace.h"
 #include "proc.h"
 #import <AppKit/AppKit.h>
+#include <errno.h>
+#include <signal.h>
 
 static void (*g_space_changed)(void) = NULL;
 static void (*g_woke)(void) = NULL;
+static void (*g_app_activated)(pid_t) = NULL;
+static void (*g_app_terminated)(pid_t) = NULL;
+static void (*g_app_hidden)(pid_t) = NULL;
+
+static pid_t running_app_pid(NSRunningApplication* app) {
+  if (!app) return 0;
+  pid_t pid = app.processIdentifier;
+  if (pid <= 0 && app.executableURL) {
+    pid_t found = proc_pid_for_executable(app.executableURL.path.fileSystemRepresentation);
+    if (found > 0) pid = found;
+  }
+  return pid > 0 ? pid : 0;
+}
 
 @interface SpacesdObserver : NSObject
 @end
@@ -14,18 +29,38 @@ static void (*g_woke)(void) = NULL;
 - (void)spaceChanged:(NSNotification*)note { if (g_space_changed) g_space_changed(); }
 - (void)displayChanged:(NSNotification*)note { if (g_space_changed) g_space_changed(); }
 - (void)didWake:(NSNotification*)note { if (g_woke) g_woke(); }
+- (void)appActivated:(NSNotification*)note {
+  if (!g_app_activated) return;
+  pid_t pid = running_app_pid(note.userInfo[NSWorkspaceApplicationKey]);
+  if (pid > 0) g_app_activated(pid);
+}
+- (void)appTerminated:(NSNotification*)note {
+  if (!g_app_terminated) return;
+  NSRunningApplication* app = note.userInfo[NSWorkspaceApplicationKey];
+  if (app && app.processIdentifier > 0) g_app_terminated(app.processIdentifier);
+}
+- (void)appHidden:(NSNotification*)note {
+  if (!g_app_hidden) return;
+  pid_t pid = running_app_pid(note.userInfo[NSWorkspaceApplicationKey]);
+  if (pid > 0) g_app_hidden(pid);
+}
 @end
 
 static SpacesdObserver* g_observer = nil;
 
+static void ensure_observer(void) {
+  if (!g_observer) {
+    NSApplicationLoad();
+    g_observer = [SpacesdObserver new];
+  }
+}
+
 void workspace_observe(void (*space_changed)(void), void (*woke)(void)) {
-  // Without this, a bare daemon's runloop never services the AppKit/CGS
-  // notification ports and neither NSWorkspace nor SLSRegisterNotifyProc
-  // callbacks are delivered. Same call yabai makes (src/yabai.c:139).
-  NSApplicationLoad();
+  // Without NSApplicationLoad, a bare daemon's runloop never services AppKit/CGS
+  // notification ports (same call as yabai src/yabai.c:139).
+  ensure_observer();
   g_space_changed = space_changed;
   g_woke = woke;
-  g_observer = [SpacesdObserver new];
   NSNotificationCenter* nc = [[NSWorkspace sharedWorkspace] notificationCenter];
   [nc addObserver:g_observer selector:@selector(spaceChanged:)
              name:NSWorkspaceActiveSpaceDidChangeNotification object:nil];
@@ -33,6 +68,41 @@ void workspace_observe(void (*space_changed)(void), void (*woke)(void)) {
              name:@"NSWorkspaceActiveDisplayDidChangeNotification" object:nil];
   [nc addObserver:g_observer selector:@selector(didWake:)
              name:NSWorkspaceDidWakeNotification object:nil];
+}
+
+void workspace_observe_apps(void (*app_activated)(pid_t pid),
+                            void (*app_terminated)(pid_t pid),
+                            void (*app_hidden)(pid_t pid)) {
+  ensure_observer();
+  g_app_activated = app_activated;
+  g_app_terminated = app_terminated;
+  g_app_hidden = app_hidden;
+  NSNotificationCenter* nc = [[NSWorkspace sharedWorkspace] notificationCenter];
+  [nc addObserver:g_observer selector:@selector(appActivated:)
+             name:NSWorkspaceDidActivateApplicationNotification object:nil];
+  [nc addObserver:g_observer selector:@selector(appTerminated:)
+             name:NSWorkspaceDidTerminateApplicationNotification object:nil];
+  [nc addObserver:g_observer selector:@selector(appHidden:)
+             name:NSWorkspaceDidHideApplicationNotification object:nil];
+}
+
+pid_t workspace_frontmost_pid(void) {
+  @autoreleasepool {
+    NSRunningApplication* app = [[NSWorkspace sharedWorkspace] frontmostApplication];
+    if (!app || app.terminated) return 0;
+    return running_app_pid(app);
+  }
+}
+
+bool workspace_app_is_active_alive(pid_t pid) {
+  if (pid <= 0) return false;
+  if (kill(pid, 0) != 0 && errno == ESRCH) return false;
+  @autoreleasepool {
+    NSRunningApplication* app =
+        [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!app) return false;
+    return app.active && !app.terminated && !app.hidden;
+  }
 }
 
 // Match display name ("Beeper") or bundle name ("Beeper Desktop") — callers

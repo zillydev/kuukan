@@ -9,6 +9,15 @@
 // backstop for the private 1327/1328 notifications; woke fires after sleep.
 // Callbacks arrive on the main thread.
 void workspace_observe(void (*space_changed)(void), void (*woke)(void));
+// Registers NSWorkspace app lifecycle observers (activation, termination, hide) on the main thread.
+void workspace_observe_apps(void (*app_activated)(pid_t pid),
+                            void (*app_terminated)(pid_t pid),
+                            void (*app_hidden)(pid_t pid));
+
+// Frontmost running application pid, or 0.
+pid_t workspace_frontmost_pid(void);
+// True when pid is alive, active, not terminated, and not hidden.
+bool workspace_app_is_active_alive(pid_t pid);
 
 // malloc'd localized app name for pid, or NULL.
 char* workspace_copy_app_name(pid_t pid);

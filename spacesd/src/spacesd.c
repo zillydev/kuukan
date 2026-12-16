@@ -1,5 +1,6 @@
 // spacesd — native space-policy daemon entry point, control socket, and event wiring.
 #include "actions.h"
+#include "autofocus.h"
 #include "ccm.h"
 #include "mirror.h"
 #include "render.h"
@@ -142,6 +143,7 @@ static void sweep_timer_start(void) {
   dispatch_source_set_event_handler(t, ^{
     rebuild_windows();
     refresh_badges();
+    autofocus_refresh_watch();
     render(false);
   });
   dispatch_resume(t);
@@ -189,6 +191,9 @@ int main(int argc, char** argv) {
 
   sls_register_space_notifications(on_space_event);
   workspace_observe(on_space_event, on_wake);
+  workspace_observe_apps(autofocus_app_activated, autofocus_app_terminated,
+                         autofocus_app_hidden);
+  autofocus_init();
   CGDisplayRegisterReconfigurationCallback(on_display_reconfig, NULL);
   if (g_ccm_path[0]) ccm_watch(g_ccm_path, on_ccm_changed);
   control_server_start();
