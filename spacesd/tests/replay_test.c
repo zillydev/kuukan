@@ -723,7 +723,7 @@ static void test_theater_bar_single_and_dual_display(const char* pairs_file) {
   assert(bar_flushed_contains("--set theme drawing=off"));
   assert(bar_flushed_contains("--set todo.personal drawing=off popup.drawing=off"));
   assert(bar_flushed_contains("--set todo.work drawing=off popup.drawing=off"));
-  assert(bar_flushed_contains("--set media.anchor updates=off drawing=off popup.drawing=off"));
+  assert(bar_flushed_contains("--set media.anchor display=0 updates=off popup.drawing=off"));
   assert(!bar_flushed_contains("--set clock "));
   assert(!bar_flushed_contains("apps_bracket"));
   assert(!bar_flushed_contains("spacer.2"));

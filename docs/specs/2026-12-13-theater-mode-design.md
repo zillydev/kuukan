@@ -37,7 +37,7 @@ Invariants:
 3. **Bar visibility is a pure function of visible Spaces:** for each display `d ∈ 1..g_ndisplays`, `d` is minimal iff its currently visible Space UUID is in the theater table.
    - When **0 displays** are in theater: all configured hideable widgets get `display=all` and `drawing=on` (`media.anchor` gets `display=all updates=on` without forcing `drawing=on`, preserving idle hiding).
    - When **some displays** are in theater and some are normal: all configured hideable widgets get `display=<csv of normal displays>` and `drawing=on` (`media.anchor` keeps `updates=on`, so `media_ctrl.sh` updates only affect normal displays).
-   - When **all displays** are in theater: all configured hideable widgets get `drawing=off popup.drawing=off`, and `media.anchor` gets `updates=off drawing=off popup.drawing=off` so `media_ctrl.sh`'s 3 s poll cannot un-hide it.
+   - When **all displays** are in theater: all configured hideable widgets get `drawing=off popup.drawing=off`, and `media.anchor` gets `display=0 updates=off popup.drawing=off` (`display=0` sets `associated_display=1`, matching no 1-based SketchyBar display so an in-flight `media_ctrl.sh` setting `drawing=on` cannot surface it on a Theater display).
 4. **Centering handles aspect-ratio clamping:** move the focused window to `(dx, dy + bar_height)` before resizing to `(dw, dh - bar_height)` so macOS does not clamp against screen edges; re-query the actual `(aw, ah)` and move to `(dx + (dw - aw)/2, dy + bar_height + ((dh - bar_height) - ah)/2)`; run one generation-gated 120 ms settle pass to catch asynchronous aspect-ratio snaps in `mpv`.
 
 ## 4. Configuration & control protocol

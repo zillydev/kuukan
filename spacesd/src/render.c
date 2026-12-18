@@ -145,12 +145,14 @@ static void emit_theater_bar_items(enum theater_bar_mode mode, const char* csv) 
   }
   if (g_cfg.w_media) {
     emit_hideable_item("media.spacer", false, mode, csv);
-    // media_ctrl.sh manages media.anchor drawing on its 3s poll; pause updates while hidden on all displays.
+    // spacesd owns media.anchor's display mask while media_ctrl.sh owns drawing: display=0 sets
+    // associated_display=1 (bit 0), matching no 1-based display (sketchybar bar_item.c:108,
+    // bar.c:13) so an in-flight media_ctrl.sh setting drawing=on cannot show on a Theater display.
     bar_msg_argf("--set");
     bar_msg_argf("media.anchor");
     if (mode == THEATER_BAR_ALL_THEATER) {
+      bar_msg_argf("display=0");
       bar_msg_argf("updates=off");
-      bar_msg_argf("drawing=off");
       bar_msg_argf("popup.drawing=off");
     } else if (mode == THEATER_BAR_PARTIAL) {
       bar_msg_argf("display=%s", csv);

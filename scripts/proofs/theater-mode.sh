@@ -53,11 +53,16 @@ for item in space.2 app.Slack app.Discord app.Beeper apps_bracket clock; do
   scripts/ui until "sketchybar --query '$item' | jq -e '.geometry.drawing == \"on\"'" >/dev/null \
     || { echo "expected kept item $item to stay drawing=on"; exit 1; }
 done
-for item in battery volume status_bracket cpu_percent ram_percent cpu_bracket theme theme_bracket todo.personal todo.work todo_bracket media.spacer media.anchor; do
+for item in battery volume status_bracket cpu_percent ram_percent cpu_bracket theme theme_bracket todo.personal todo.work todo_bracket media.spacer; do
   scripts/ui until "sketchybar --query '$item' | jq -e '.geometry.drawing == \"off\"'" >/dev/null \
     || { echo "expected hidden item $item to be drawing=off"; exit 1; }
 done
-echo "ok bar shows only spaces, pinned apps, and clock"
+# Simulate an in-flight media_ctrl.sh completing right after Theater mode turns on: setting
+# drawing=on must not render media.anchor on display-1 while Theater mode is active.
+scripts/ui run 'sketchybar --set media.anchor drawing=on label="Simulated playing"'
+scripts/ui until 'sketchybar --query media.anchor | jq -e ".geometry.associated_display_mask == 1 and .bounding_rects[\"display-1\"].origin[0] == -9999"' >/dev/null \
+  || { echo "in-flight media_ctrl.sh surfaced media.anchor in Theater mode: $(scripts/ui bar --query media.anchor)"; exit 1; }
+echo "ok bar shows only spaces, pinned apps, and clock (even with in-flight media update)"
 
 shot_on="$(scripts/ui snap theater-proof-on)"
 pixel_is_black "$shot_on" 400 18 || { echo "expected pure black behind bar in $shot_on"; exit 1; }
@@ -69,6 +74,8 @@ wait_theater 0
 scripts/ui until 'yabai -m query --windows | jq -e "any(.[]; .app == \"TextEdit\" and .frame.x == 120 and .frame.y == 140 and .frame.w == 600 and .frame.h == 400)"' >/dev/null \
   || { echo "theater OFF: TextEdit frame is $(win TextEdit '.frame')"; exit 1; }
 scripts/ui until 'sketchybar --query cpu_percent | jq -e ".geometry.drawing == \"on\""' >/dev/null
+scripts/ui until 'sketchybar --query media.anchor | jq -e ".geometry.associated_display_mask == 0 and .scripting.updates == \"on\""' >/dev/null \
+  || { echo "theater OFF did not restore media.anchor display/updates"; exit 1; }
 echo "ok shift+alt+f off -> frame and bar restored"
 
 # 3. Fixed-size window (Calculator) centers in usable rect; black margin absorbs clicks without defocusing.
