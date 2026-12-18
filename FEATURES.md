@@ -12,7 +12,7 @@ A macOS desktop environment built around SketchyBar (Catppuccin Mocha), yabai, s
 
 - **Space strip** — numbered space items on the left of the bar, labelled, badged and highlighted by spacesd; clicking one focuses that space. Reach: the bar's left side; click a space item. Proof: scripts/proofs/space-click.sh
 - **Space hotkeys** — alt+1…0 focus spaces 2–11, shift+alt+N sends the focused window there, alt+g goes to the pinned space, shift+alt+h/l move a space, alt+n/r/w create, rename and destroy. Reach: the hotkeys. Proof: scripts/proofs/space-focus.sh, scripts/proofs/space-lifecycle.sh
-- **Session badges** — a space item turns green while a session on that space is running, and orange with a marker when one has unread output (optional `session_status_file`). Reach: the space items; write a session status file. → 2026-08-30-spacesd-design
+- **Session badges** — space items distinguish `waiting` (yellow `󰀨`), `unread` (blue `󰚩`), `running` (green, plus `󰑐` when paired with waiting/unread), and `background` (teal `󰒓`) sessions from `session_status_file`, matching the claude-manager app palette and stacking glyphs when a space has multiple active states. Reach: the space items; write a session status file. Proof: scripts/proofs/session-badges.sh → 2026-08-30-spacesd-design
 - **Second-display mirroring** — with a second display connected, every general space gets a mirror on it and the two displays always show the same pair; focusing, sending, creating, moving and destroying act on the pair, and unplugging the display folds each mirror's windows back onto its space. Reach: connect a second display; the space hotkeys. Proof: `spacesd/tests/replay_test.c` (offline replay); host-only (single-display VM) → 2026-08-30-spacesd-design
 
 ## Apps

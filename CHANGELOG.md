@@ -14,6 +14,7 @@ What changed in each release, written for people using kuukan. Build-time and in
 - **Portable installation:** `make install` works from any clone path, creates the `spacesd-selfsign` signing certificate automatically, and renders `skhdrc` and the `spacesd` LaunchAgent plist without hardcoded paths.
 
 ### Changed
+- **Distinct session status indicators on spaces:** space items now distinguish `waiting` (yellow `󰀨`), `unread` (blue `󰚩`), `running` (green, plus `󰑐` when paired with waiting/unread), and `background` (teal `󰒓`) sessions from `session-status.json`, matching the `claude-manager` app palette and stacking glyphs when multiple states are active on one space.
 - **Safer `spacesd` deploys & Accessibility diagnostics:** deploy builds refuse to fall back to ad-hoc signing when `spacesd-selfsign` is missing, `spacesd` logs its Accessibility status at startup and on Dock badge read failures, and restarts warn if Accessibility permission (`ax=0`) is missing.
 - **Atomic SpaceLink updates:** installing or updating `~/Applications/SpaceLink.app` verifies the bundle signature and swaps it atomically with rollback on failure so the default browser is never left missing.
 

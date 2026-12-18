@@ -82,13 +82,16 @@ static void parse_colors(struct color_palette* pal, const char* js,
     i = tok_skip(tok, ntok, val);
     if (tok[val].type != JSMN_STRING || tok[val].end <= tok[val].start) continue;
     char* dst = NULL;
-    if (tok_eq(js, &tok[key], "mauve"))         dst = pal->sel_bg;
-    else if (tok_eq(js, &tok[key], "base"))     dst = pal->sel_fg;
-    else if (tok_eq(js, &tok[key], "surface0")) dst = pal->rest_bg;
-    else if (tok_eq(js, &tok[key], "peach"))    dst = pal->unread;
-    else if (tok_eq(js, &tok[key], "green"))    dst = pal->running;
-    else if (tok_eq(js, &tok[key], "text"))     dst = pal->def;
-    else if (tok_eq(js, &tok[key], "subtext"))  dst = pal->subtext;
+    if (tok_eq(js, &tok[key], "mauve"))          dst = pal->sel_bg;
+    else if (tok_eq(js, &tok[key], "base"))      dst = pal->sel_fg;
+    else if (tok_eq(js, &tok[key], "surface0"))  dst = pal->rest_bg;
+    else if (tok_eq(js, &tok[key], "peach"))     dst = pal->papp_badge;
+    else if (tok_eq(js, &tok[key], "yellow"))    dst = pal->waiting;
+    else if (tok_eq(js, &tok[key], "blue"))      dst = pal->unread;
+    else if (tok_eq(js, &tok[key], "green"))     dst = pal->running;
+    else if (tok_eq(js, &tok[key], "teal"))      dst = pal->background;
+    else if (tok_eq(js, &tok[key], "text"))      dst = pal->def;
+    else if (tok_eq(js, &tok[key], "subtext"))   dst = pal->subtext;
     if (dst) tok_copy(js, &tok[val], dst, COLOR_STR_MAX);
   }
 }

@@ -287,15 +287,23 @@ static void test_ccm(void) {
   fprintf(f, "{\"sessions\":{"
              "\"a\":{\"state\":\"unread\",\"window\":101,\"cwd\":\"/x\"},"
              "\"b\":{\"state\":\"running\",\"window\":202},"
+             "\"w\":{\"state\":\"waiting\",\"window\":250},"
+             "\"g\":{\"state\":\"background\",\"background\":true,\"window\":260},"
+             "\"u\":{\"state\":\"unread\",\"background\":true,\"window\":270},"
              "\"c\":{\"state\":\"idle\",\"window\":303},"
              "\"d\":{\"state\":\"unread\",\"window\":null}}}");
   fclose(f);
   struct ccm_session s[8];
   int n = ccm_load(tmpl, s, 8);
-  assert(n == 2);
-  int unread = 0, running = 0;
-  for (int i = 0; i < n; i++) { unread += s[i].unread; running += s[i].running; }
-  assert(unread == 1 && running == 1);
+  assert(n == 5);
+  int waiting = 0, unread = 0, running = 0, background = 0;
+  for (int i = 0; i < n; i++) {
+    waiting += s[i].waiting;
+    unread += s[i].unread;
+    running += s[i].running;
+    background += s[i].background;
+  }
+  assert(waiting == 1 && unread == 2 && running == 1 && background == 2);
   assert(ccm_load("/nonexistent", s, 8) == 0);
 
   // Deeply nested JSON exercises iterative tok_skip without stack overflow.
@@ -312,13 +320,16 @@ static void test_ccm(void) {
 
   // Real-shape claude-manager session-status.json fixture.
   n = ccm_load("tests/fixtures/session-status.json", s, 8);
-  assert(n == 2);
-  int fx_unread = 0, fx_running = 0;
+  assert(n == 5);
+  int fx_waiting = 0, fx_unread = 0, fx_running = 0, fx_bg = 0, fx_both = 0;
   for (int i = 0; i < n; i++) {
-    if (s[i].wid == 4821) { assert(s[i].running == 1 && s[i].unread == 0); fx_running++; }
-    if (s[i].wid == 5104) { assert(s[i].unread == 1 && s[i].running == 0); fx_unread++; }
+    if (s[i].wid == 4821) { assert(s[i].running == 1 && !s[i].unread && !s[i].waiting && !s[i].background); fx_running++; }
+    if (s[i].wid == 5104) { assert(s[i].unread == 1 && !s[i].running && !s[i].waiting && !s[i].background); fx_unread++; }
+    if (s[i].wid == 5201) { assert(s[i].waiting == 1 && !s[i].unread && !s[i].running && !s[i].background); fx_waiting++; }
+    if (s[i].wid == 5302) { assert(s[i].background == 1 && !s[i].unread && !s[i].running && !s[i].waiting); fx_bg++; }
+    if (s[i].wid == 5403) { assert(s[i].unread == 1 && s[i].background == 1 && !s[i].running && !s[i].waiting); fx_both++; }
   }
-  assert(fx_running == 1 && fx_unread == 1);
+  assert(fx_running == 1 && fx_unread == 1 && fx_waiting == 1 && fx_bg == 1 && fx_both == 1);
 }
 
 static void test_papp_and_colors(void) {
@@ -338,13 +349,16 @@ static void test_papp_and_colors(void) {
   assert(strcmp(r[0], "off") == 0 && strcmp(r[1], "off") == 0 && strcmp(r[2], "off") == 0);
 
   const char *bg, *fg;
-  space_colors(false, 0, 0, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_DEFAULT));
-  space_colors(false, 0, 2, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_RUNNING));
-  space_colors(false, 1, 2, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_UNREAD));
-  space_colors(true,  0, 0, &bg, &fg); assert(!strcmp(bg, COL_SEL_BG)  && !strcmp(fg, COL_SEL_FG));
-  space_colors(true,  1, 0, &bg, &fg); assert(!strcmp(bg, COL_SEL_BG)  && !strcmp(fg, COL_SEL_FG));
-  space_colors(true,  0, 1, &bg, &fg); assert(!strcmp(bg, COL_RUNNING) && !strcmp(fg, COL_SEL_FG));
-  space_colors(true,  1, 1, &bg, &fg); assert(!strcmp(bg, COL_RUNNING) && !strcmp(fg, COL_SEL_FG));
+  space_colors(false, 0, 0, 0, 0, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_DEFAULT));
+  space_colors(false, 0, 0, 0, 1, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_BACKGROUND));
+  space_colors(false, 0, 0, 2, 1, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_RUNNING));
+  space_colors(false, 0, 1, 2, 1, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_UNREAD));
+  space_colors(false, 1, 1, 2, 1, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_WAITING));
+  space_colors(true,  0, 0, 0, 0, &bg, &fg); assert(!strcmp(bg, COL_SEL_BG)     && !strcmp(fg, COL_SEL_FG));
+  space_colors(true,  0, 0, 0, 1, &bg, &fg); assert(!strcmp(bg, COL_BACKGROUND) && !strcmp(fg, COL_SEL_FG));
+  space_colors(true,  0, 0, 1, 1, &bg, &fg); assert(!strcmp(bg, COL_RUNNING)    && !strcmp(fg, COL_SEL_FG));
+  space_colors(true,  0, 1, 1, 0, &bg, &fg); assert(!strcmp(bg, COL_UNREAD)     && !strcmp(fg, COL_SEL_FG));
+  space_colors(true,  1, 1, 1, 1, &bg, &fg); assert(!strcmp(bg, COL_WAITING)    && !strcmp(fg, COL_SEL_FG));
 }
 
 static void test_config(void) {
@@ -382,7 +396,7 @@ static void test_config(void) {
   assert(strcmp(cfg.colors.rest_bg, COL_REST_BG) == 0);
 
   const char *bg, *fg;
-  space_colors_pal(&cfg.colors, true, 0, 0, &bg, &fg);
+  space_colors_pal(&cfg.colors, true, 0, 0, 0, 0, &bg, &fg);
   assert(strcmp(bg, "0xff112233") == 0 && strcmp(fg, COL_SEL_FG) == 0);
 
   // Explicit empty pinned_apps and null session_status_file disable both features.
@@ -417,8 +431,11 @@ static void test_config(void) {
   assert(strcmp(from_file.colors.sel_bg, def.colors.sel_bg) == 0);
   assert(strcmp(from_file.colors.sel_fg, def.colors.sel_fg) == 0);
   assert(strcmp(from_file.colors.rest_bg, def.colors.rest_bg) == 0);
+  assert(strcmp(from_file.colors.papp_badge, def.colors.papp_badge) == 0);
+  assert(strcmp(from_file.colors.waiting, def.colors.waiting) == 0);
   assert(strcmp(from_file.colors.unread, def.colors.unread) == 0);
   assert(strcmp(from_file.colors.running, def.colors.running) == 0);
+  assert(strcmp(from_file.colors.background, def.colors.background) == 0);
   assert(strcmp(from_file.colors.def, def.colors.def) == 0);
   assert(strcmp(from_file.colors.subtext, def.colors.subtext) == 0);
 }

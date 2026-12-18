@@ -1,13 +1,15 @@
 // ccm.h — claude-code-manager session-status ingestion.
 // File: ~/.config/claude-code-manager/session-status.json, replaced by rename.
-// Only "unread" and "running" states matter (matches the retired jq).
+// Tracks waiting, unread, running, and background states per host window.
 #pragma once
 #include <stdint.h>
 
 struct ccm_session {
-  uint32_t wid;   // CG window id — same id space as SLSWindowIteratorGetWindowID
-  int unread;     // 1 if state == "unread"
-  int running;    // 1 if state == "running"
+  uint32_t wid;    // CG window id — same id space as SLSWindowIteratorGetWindowID
+  int waiting;     // 1 if state == "waiting"
+  int unread;      // 1 if state == "unread"
+  int running;     // 1 if state == "running"
+  int background;  // 1 if state == "background" or background == true
 };
 
 // Parses path; returns session count (windowless/neutral sessions excluded),

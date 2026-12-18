@@ -12,6 +12,23 @@
       "window": 5104,
       "cwd": "/Users/test/my/Dev/Personal/claude-manager"
     },
+    "sess-waiting": {
+      "state": "waiting",
+      "window": 5201,
+      "cwd": "/Users/test/my/Dev/Personal/claude-manager"
+    },
+    "sess-bg": {
+      "state": "background",
+      "background": true,
+      "window": 5302,
+      "cwd": "/Users/test/my/Dev/Personal/kuukan"
+    },
+    "sess-unread-bg": {
+      "state": "unread",
+      "background": true,
+      "window": 5403,
+      "cwd": "/Users/test/my/Dev/Personal/kuukan"
+    },
     "sess-gamma": {
       "state": "idle",
       "window": 6200,

@@ -108,6 +108,8 @@ cmd_start() {
     echo "$MEMORY_MB" >"$STATE/app.mem"
     : >"$STATE/used"
     # Hold the slot lock until tart lists this VM as running so a concurrent worktree sees the claimed slot.
+    # Let tart run lock its ASIF disk image before tart list invokes diskutil on stopped VMs (tart 2.43+).
+    sleep 1
     local j vms_now
     for ((j = 0; j < 30; j++)); do
       vm_running || break

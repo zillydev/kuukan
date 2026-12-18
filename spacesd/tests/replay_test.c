@@ -485,7 +485,7 @@ static void test_render_diff_and_bar_recovery(const char* pairs_file) {
   g_ndisplays = 2;
   world_add_space(1, "p1", false);
   int g1 = world_add_space(1, "g1", true);
-  world_add_space(1, "g2", false);
+  int g2 = world_add_space(1, "g2", false);
   int m1 = world_add_space(2, "m1", true);
   world_add_space(2, "m2", false);
   names_set("g1", "dev");
@@ -502,15 +502,49 @@ static void test_render_diff_and_bar_recovery(const char* pairs_file) {
   render(false);
   assert(v_nbar_flushed == 0);
 
-  // Unread CCM session on mirror space m1 propagates unread badge to both space.2 (g1) and space.4 (m1).
+  // Unread CCM session on mirror space m1 propagates unread badge (blue + robot) to both space.2 (g1) and space.4 (m1).
   world_add_win(9001, g_sp[m1].sid);
-  g_ccm[0] = (struct ccm_session){.wid = 9001, .unread = 1, .running = 0};
+  g_ccm[0] = (struct ccm_session){.wid = 9001, .unread = 1};
   g_nccm = 1;
   render(false);
   assert(v_nbar_flushed == 1);
   assert(bar_flushed_contains("space.2 icon=1 dev \xf3\xb0\x9a\xa9"));
   assert(bar_flushed_contains("space.4 icon=1 dev \xf3\xb0\x9a\xa9"));
+  assert(bar_flushed_contains("background.color=" COL_UNREAD));
   assert(!bar_flushed_contains("space.3")); // untouched general space omitted from diff
+
+  // Multi-state space (waiting + unread + running + background) uses waiting color and stacks all 4 glyphs.
+  bar_record_clear();
+  world_add_win(9002, g_sp[g2].sid);
+  g_ccm[1] = (struct ccm_session){.wid = 9002, .waiting = 1};
+  g_ccm[2] = (struct ccm_session){.wid = 9002, .unread = 1};
+  g_ccm[3] = (struct ccm_session){.wid = 9002, .running = 1};
+  g_ccm[4] = (struct ccm_session){.wid = 9002, .background = 1};
+  g_nccm = 5;
+  render(false);
+  assert(v_nbar_flushed == 1);
+  assert(bar_flushed_contains("space.3 icon=2 \xf3\xb0\x80\xa8 \xf3\xb0\x9a\xa9 \xf3\xb0\x91\x90 \xf3\xb0\x92\x93"));
+  assert(bar_flushed_contains("icon.color=" COL_WAITING));
+
+  // Running + background on space 3 uses running green color with only the background cog glyph.
+  bar_record_clear();
+  g_ccm[1] = (struct ccm_session){.wid = 9002, .running = 1};
+  g_ccm[2] = (struct ccm_session){.wid = 9002, .background = 1};
+  g_nccm = 3;
+  render(false);
+  assert(v_nbar_flushed == 1);
+  assert(bar_flushed_contains("space.3 icon=2 \xf3\xb0\x92\x93"));
+  assert(bar_flushed_contains("icon.color=" COL_RUNNING));
+
+  // Background only on space 3 uses teal color and cog glyph.
+  bar_record_clear();
+  g_ccm[1] = (struct ccm_session){.wid = 9002, .background = 1};
+  g_nccm = 2;
+  render(false);
+  assert(v_nbar_flushed == 1);
+  assert(bar_flushed_contains("space.3 icon=2 \xf3\xb0\x92\x93"));
+  assert(bar_flushed_contains("icon.color=" COL_BACKGROUND));
+  g_nccm = 1; // restore before bar failure test
 
   // Bar flush failure resets diff cache and schedules a 1000ms full repaint upon recovery.
   (void)g1;

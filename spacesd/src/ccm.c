@@ -18,6 +18,12 @@ static int tok_eq(const char* js, const jsmntok_t* t, const char* s) {
          && strncmp(js + t->start, s, (size_t)n) == 0;
 }
 
+static int tok_prim_eq(const char* js, const jsmntok_t* t, const char* s) {
+  int n = t->end - t->start;
+  return t->type == JSMN_PRIMITIVE && n >= 0 && (int)strlen(s) == n
+         && strncmp(js + t->start, s, (size_t)n) == 0;
+}
+
 static int tok_skip(const jsmntok_t* t, int ntok, int i) {
   if (i < 0 || i >= ntok) return ntok;
   int need = 1;
@@ -68,7 +74,7 @@ int ccm_load(const char* path, struct ccm_session* out, int max) {
       si = tok_skip(tok, ntok, sval);
       if (tok[sval].type != JSMN_OBJECT) continue;
       long wid = -1;
-      int unread = 0, running = 0;
+      int waiting = 0, unread = 0, running = 0, background = 0;
       int fi = sval + 1;
       for (int fnum = 0; fnum < tok[sval].size && fi + 1 < ntok; fnum++) {
         int fkey = fi, fval = fi + 1;
@@ -78,14 +84,21 @@ int ccm_load(const char* path, struct ccm_session* out, int max) {
           wid = strtol(js + tok[fval].start, NULL, 10);
         } else if (tok_eq(js, &tok[fkey], "state")
                    && tok[fval].type == JSMN_STRING) {
+          waiting = tok_eq(js, &tok[fval], "waiting");
           unread = tok_eq(js, &tok[fval], "unread");
           running = tok_eq(js, &tok[fval], "running");
+          if (tok_eq(js, &tok[fval], "background")) background = 1;
+        } else if (tok_eq(js, &tok[fkey], "background")
+                   && tok_prim_eq(js, &tok[fval], "true")) {
+          background = 1;
         }
       }
-      if (wid > 0 && (unread || running) && count < max) {
+      if (wid > 0 && (waiting || unread || running || background) && count < max) {
         out[count].wid = (uint32_t)wid;
+        out[count].waiting = waiting;
         out[count].unread = unread;
         out[count].running = running;
+        out[count].background = background;
         count++;
       }
     }
@@ -101,6 +114,7 @@ static void (*g_changed)(void) = NULL;
 static dispatch_source_t g_src = NULL;
 static bool g_debounce = false;
 static int g_retry_ms = 200;
+static bool g_retrying = false;
 
 static void ccm_arm(void);
 
@@ -123,6 +137,7 @@ static void ccm_arm(void) {
     g_src = NULL;
   }
   int fd = open(g_path, O_EVTONLY);
+  bool has_file = (fd >= 0);
   unsigned long mask = DISPATCH_VNODE_WRITE | DISPATCH_VNODE_DELETE
                        | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_EXTEND;
   if (fd < 0 && g_dir) {
@@ -131,17 +146,21 @@ static void ccm_arm(void) {
   }
   if (fd < 0) {
     int delay = g_retry_ms;
-    g_retry_ms = (g_retry_ms < 5000) ? g_retry_ms * 2 : 5000;
+    g_retry_ms = (g_retry_ms < 1000) ? g_retry_ms * 2 : 1000;
+    g_retrying = true;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)delay * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{ ccm_arm(); });
     return;
   }
+  bool recovered = g_retrying;
+  g_retrying = false;
   g_retry_ms = 200;
   g_src = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)fd,
                                  mask, dispatch_get_main_queue());
   dispatch_source_set_event_handler(g_src, ^{ ccm_fire(); });
   dispatch_source_set_cancel_handler(g_src, ^{ close(fd); });
   dispatch_resume(g_src);
+  if (recovered && has_file && g_changed) g_changed();
 }
 
 void ccm_watch(const char* path, void (*changed)(void)) {

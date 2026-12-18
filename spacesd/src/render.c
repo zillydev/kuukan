@@ -25,14 +25,14 @@ static void render_papps(bool force) {
       bar_msg_argf("icon.padding_right=6");
       bar_msg_argf("label.drawing=off");
     } else if (strcmp(st, "dot") == 0) {
-      bar_msg_argf("icon.color=%s", g_cfg.colors.unread);
+      bar_msg_argf("icon.color=%s", g_cfg.colors.papp_badge);
       bar_msg_argf("icon.padding_right=6");
       bar_msg_argf("label.drawing=off");
     } else {
-      bar_msg_argf("icon.color=%s", g_cfg.colors.unread);
+      bar_msg_argf("icon.color=%s", g_cfg.colors.papp_badge);
       bar_msg_argf("icon.padding_right=2");
       bar_msg_argf("label.drawing=on");
-      bar_msg_argf("label.color=%s", g_cfg.colors.unread);
+      bar_msg_argf("label.color=%s", g_cfg.colors.papp_badge);
       bar_msg_argf("label=%s", st);
     }
     snprintf(g_papp_state[i], sizeof(g_papp_state[i]), "%s", st);
@@ -172,14 +172,17 @@ void render_reset(void) {
 }
 
 void render(bool full) {
-  int unread[MAX_SPACES] = {0}, running[MAX_SPACES] = {0};
+  int waiting[MAX_SPACES] = {0}, unread[MAX_SPACES] = {0};
+  int running[MAX_SPACES] = {0}, background[MAX_SPACES] = {0};
   for (int c = 0; c < g_nccm; c++) {
     for (int w = 0; w < g_nwin; w++) {
       if (g_win[w].wid != g_ccm[c].wid) continue;
       int i = sp_by_sid(g_win[w].sid);
       if (i >= 0) {
+        waiting[i] += g_ccm[c].waiting;
         unread[i] += g_ccm[c].unread;
         running[i] += g_ccm[c].running;
+        background[i] += g_ccm[c].background;
       }
       break;
     }
@@ -210,13 +213,20 @@ void render(bool full) {
       else if (b[0])
         buf_appendf(label, sizeof(label), &off, " (%s)", b);
     }
-    int un = unread[i], ru = running[i];
-    if (s->pair >= 0) { un += unread[s->pair]; ru += running[s->pair]; }
-    if (un > 0)
-      buf_appendf(label, sizeof(label), &off, " \xf3\xb0\x9a\xa9");
+    int wa = waiting[i], un = unread[i], ru = running[i], bg_cnt = background[i];
+    if (s->pair >= 0) {
+      wa += waiting[s->pair];
+      un += unread[s->pair];
+      ru += running[s->pair];
+      bg_cnt += background[s->pair];
+    }
+    if (wa > 0) buf_appendf(label, sizeof(label), &off, " \xf3\xb0\x80\xa8");
+    if (un > 0) buf_appendf(label, sizeof(label), &off, " \xf3\xb0\x9a\xa9");
+    if (ru > 0 && (wa > 0 || un > 0)) buf_appendf(label, sizeof(label), &off, " \xf3\xb0\x91\x90");
+    if (bg_cnt > 0) buf_appendf(label, sizeof(label), &off, " \xf3\xb0\x92\x93");
 
     const char *bg, *fg;
-    space_colors_pal(&g_cfg.colors, s->visible, un, ru, &bg, &fg);
+    space_colors_pal(&g_cfg.colors, s->visible, wa, un, ru, bg_cnt, &bg, &fg);
 
     struct item_state* st = &g_last[s->mc];
     if (full || !st->valid || strcmp(st->label, label) != 0
