@@ -130,8 +130,20 @@ static int client_main(int argc, char** argv) {
 
 static void on_space_event(void) { logln("event: space"); schedule_sync(); }
 static void on_wake(void) { full_resync("wake"); }
+static bool ccm_has_unknown_window(void) {
+  for (int c = 0; c < g_nccm; c++) {
+    bool found = false;
+    for (int w = 0; w < g_nwin; w++) {
+      if (g_win[w].wid == g_ccm[c].wid) { found = true; break; }
+    }
+    if (!found) return true;
+  }
+  return false;
+}
+
 static void on_ccm_changed(void) {
   g_nccm = ccm_load(g_ccm_path, g_ccm, MAX_CCM);
+  if (ccm_has_unknown_window()) rebuild_windows();
   logln("ccm: reload n=%d", g_nccm);
   render(false);
 }
@@ -142,6 +154,7 @@ static void sweep_timer_start(void) {
   dispatch_source_set_timer(t, DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
   dispatch_source_set_event_handler(t, ^{
     rebuild_windows();
+    ccm_poll();
     refresh_badges();
     autofocus_refresh_watch();
     render(false);
@@ -185,6 +198,7 @@ int main(int argc, char** argv) {
   sls_init();
   rebuild_spaces();
   names_load_or_migrate();
+  if (g_ccm_path[0]) ccm_watch(g_ccm_path, on_ccm_changed);
   full_resync("startup");
   mirror_init_displays(g_ndisplays);
   mirrors_persist();
@@ -195,7 +209,6 @@ int main(int argc, char** argv) {
                          autofocus_app_hidden);
   autofocus_init();
   CGDisplayRegisterReconfigurationCallback(on_display_reconfig, NULL);
-  if (g_ccm_path[0]) ccm_watch(g_ccm_path, on_ccm_changed);
   control_server_start();
   sweep_timer_start();
   papp_timer_start();

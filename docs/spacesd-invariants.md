@@ -5,7 +5,7 @@ Operational invariants for `spacesd` (`spacesd/` C99 daemon, launchd agent `dev.
 ## Event loop and wire protocols
 
 - **SkyLight notifications require `RunApplicationEventLoop`:** bare `CFRunLoopRun` does not deliver CGS or `NSWorkspace` notifications.
-- **Session status badges:** `spacesd` watches `claude-manager`'s `session-status.json` via `kqueue` (~34 ms badge latency) and paints `space.N` sketchybar items directly over sketchybar's CLI wire protocol (`src/bar.c`, ~29 ms focus → highlight). Before upgrading stock `sketchybar`, check `mach.c` diffs to verify the wire format matches `src/bar.c`.
+- **Session status badges:** `spacesd` watches `claude-manager`'s `session-status.json` via permanent parent-directory plus target-file `kqueue` vnode sources gated by a `stat` signature (`dev`, `ino`, `size`, `mtimespec`) and backed by the 5 s sweep (`ccm_poll`), so atomic `rename(tmp, path)` swaps cannot strand the watcher on an unlinked inode and unrelated sibling files in `~/.config/claude-code-manager/` do not trigger reloads (~34 ms badge latency). It paints `space.N` sketchybar items directly over sketchybar's CLI wire protocol (`src/bar.c`, ~29 ms focus → highlight). Before upgrading stock `sketchybar`, check `mach.c` diffs to verify the wire format matches `src/bar.c`.
 - **State files:** space names are UUID-keyed in `~/.config/spacesd/names`; persisted mirror UUID pairs live in `~/.config/spacesd/mirrors`.
 - **yabai SA socket coupling (`/tmp/yabai-sa_$USER.socket`):** `spacesd` sends raw SA opcodes directly to Dock.app (re-verify opcode enum values on any yabai upgrade):
   - `0x02` (`SA_OPCODE_SPACE_FOCUS`): pure display-content switch (`[int16 len][op][u64 sid]`) with no focus/cursor/animation.

@@ -19,5 +19,6 @@ What changed in each release, written for people using kuukan. Build-time and in
 - **Atomic SpaceLink updates:** installing or updating `~/Applications/SpaceLink.app` verifies the bundle signature and swaps it atomically with rollback on failure so the default browser is never left missing.
 
 ### Fixed
+- **Stale Space session badges after atomic `session-status.json` updates:** `spacesd` keeps a permanent kqueue watch on the parent directory alongside the file watch, filters unrelated sibling files by `stat` signature, refreshes window membership when an unknown host window appears, and re-verifies the watcher on the 5 s sweep so rapid atomic renames can no longer strand badges on a stale state.
 - **Dual-display space destroy (`alt+w`):** switches both displays off the closing pair before destroying the primary first and its mirror second, preventing failed destroys from desyncing displays or erasing surviving space names; `spacesd` also rejects stray CLI arguments and duplicate daemon launches over a live socket.
 - **Pinned-app hotkey focus (`alt+d`, etc.):** brings a pinned app's window forward on space 1 even when macOS registers the app launch without a process id.

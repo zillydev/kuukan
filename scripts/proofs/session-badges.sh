@@ -83,3 +83,15 @@ scripts/ui until 'sketchybar --query space.6 | jq -e ".icon.color == \"0xfff9e2a
 echo "ok space.6 multi-state stacked (yellow + alert/robot/running/cog)"
 
 scripts/ui snap --bar session-badges-bar
+
+# Rapid burst of atomic renames ending in all-idle must clear every badge (never leave unread/background stuck).
+scripts/ui run "for i in 1 2 3 4 5 6 7 8 9 10; do
+  printf '{\"version\":1,\"updated\":18000000%02d.0,\"sessions\":{\"s-unread\":{\"state\":\"unread\",\"window\":%s}}}' \"\$i\" \"${WIDS[1]}\" >~/.config/claude-code-manager/session-status.json.tmp
+  mv ~/.config/claude-code-manager/session-status.json.tmp ~/.config/claude-code-manager/session-status.json
+done
+printf '{\"version\":1,\"updated\":1800000100.0,\"sessions\":{\"s-unread\":{\"state\":\"idle\",\"window\":%s}}}' \"${WIDS[1]}\" >~/.config/claude-code-manager/session-status.json.tmp
+mv ~/.config/claude-code-manager/session-status.json.tmp ~/.config/claude-code-manager/session-status.json"
+
+scripts/ui until 'sketchybar --query space.3 | jq -e ".icon.color == \"0xffcdd6f4\" and (.icon.value | contains(\"󰚩\") | not)"' >/dev/null \
+  || { echo "space.3 stuck after atomic rename burst: $(scripts/ui bar --query space.3)"; exit 1; }
+echo "ok space.3 cleared after rapid atomic rename burst"

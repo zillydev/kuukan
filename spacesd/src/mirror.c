@@ -158,6 +158,7 @@ void full_resync(const char* why) {
   rebuild_spaces();
   theater_sync_spaces();
   rebuild_windows();
+  ccm_sync();
   g_nccm = ccm_load(g_ccm_path, g_ccm, MAX_CCM);
   refresh_badges();
   render_reset();

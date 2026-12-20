@@ -1,8 +1,11 @@
 // Unit tests for spacesd's pure modules: framing, JSON parsing, bar buffer, model, ccm, papp, colours, proc.
 #include <assert.h>
+#include <dispatch/dispatch.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <libproc.h>
 #include "../src/bar.h"
@@ -519,6 +522,118 @@ static void test_autofocus_model(void) {
   assert(st.active_sid == 200 && !st.had_window);
 }
 
+static atomic_int g_watch_calls = 0;
+static atomic_int g_watch_last_n = -1;
+static char g_watch_path[512];
+static dispatch_semaphore_t g_watch_sem = NULL;
+
+static void on_test_watch_changed(void) {
+  struct ccm_session s[8];
+  int n = ccm_load(g_watch_path, s, 8);
+  atomic_store(&g_watch_last_n, n);
+  atomic_fetch_add(&g_watch_calls, 1);
+  if (g_watch_sem) dispatch_semaphore_signal(g_watch_sem);
+}
+
+static void write_atomic_file(const char* dir, const char* path, const char* body) {
+  char tmp[512];
+  snprintf(tmp, sizeof(tmp), "%s/status.tmp", dir);
+  FILE* f = fopen(tmp, "w");
+  assert(f != NULL);
+  assert(fputs(body, f) >= 0);
+  assert(fclose(f) == 0);
+  assert(rename(tmp, path) == 0);
+}
+
+static bool wait_for_watch_n(int want_n, int min_calls) {
+  for (int i = 0; i < 40; i++) {
+    if (atomic_load(&g_watch_calls) >= min_calls && atomic_load(&g_watch_last_n) == want_n)
+      return true;
+    dispatch_semaphore_wait(g_watch_sem,
+                            dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC));
+  }
+  return atomic_load(&g_watch_calls) >= min_calls && atomic_load(&g_watch_last_n) == want_n;
+}
+
+static void test_ccm_watch(void) {
+  char dir_tmpl[] = "/tmp/spacesd_test_ccm_watch_XXXXXX";
+  assert(mkdtemp(dir_tmpl) != NULL);
+  snprintf(g_watch_path, sizeof(g_watch_path), "%s/session-status.json", dir_tmpl);
+
+  const char* one_unread =
+      "{\"sessions\":{\"a\":{\"state\":\"unread\",\"window\":101}}}";
+  const char* two_active =
+      "{\"sessions\":{\"a\":{\"state\":\"running\",\"window\":101},"
+      "\"b\":{\"state\":\"background\",\"background\":true,\"window\":202}}}";
+  const char* all_idle =
+      "{\"sessions\":{\"a\":{\"state\":\"idle\",\"window\":101}}}";
+
+  write_atomic_file(dir_tmpl, g_watch_path, one_unread);
+
+  atomic_store(&g_watch_calls, 0);
+  atomic_store(&g_watch_last_n, -1);
+  g_watch_sem = dispatch_semaphore_create(0);
+  dispatch_queue_t q = dispatch_queue_create("dev.zilly.spacesd.test.ccm", DISPATCH_QUEUE_SERIAL);
+  dispatch_sync(q, ^{ ccm_watch_on(g_watch_path, q, on_test_watch_changed); });
+
+  // Rapid burst of atomic renames must not wedge the watcher on an unlinked inode.
+  for (int i = 0; i < 30; i++) {
+    write_atomic_file(dir_tmpl, g_watch_path, (i % 2 == 0) ? two_active : one_unread);
+    usleep(500);
+  }
+  write_atomic_file(dir_tmpl, g_watch_path, two_active);
+  assert(wait_for_watch_n(2, 1));
+
+  // A subsequent atomic rename after the burst still triggers and clears unread/active states.
+  int before = atomic_load(&g_watch_calls);
+  write_atomic_file(dir_tmpl, g_watch_path, all_idle);
+  assert(wait_for_watch_n(0, before + 1));
+
+  // Unrelated sibling writes in the watched directory must not trigger spurious reloads.
+  int after_idle = atomic_load(&g_watch_calls);
+  char sibling[512];
+  snprintf(sibling, sizeof(sibling), "%s/viewed.json", dir_tmpl);
+  write_atomic_file(dir_tmpl, sibling, "{\"x\":1}");
+  usleep(120000);
+  assert(atomic_load(&g_watch_calls) == after_idle);
+
+  // Unlink followed by atomic recreate delivers both transitions.
+  write_atomic_file(dir_tmpl, g_watch_path, one_unread);
+  assert(wait_for_watch_n(1, after_idle + 1));
+  int before_del = atomic_load(&g_watch_calls);
+  assert(unlink(g_watch_path) == 0);
+  assert(wait_for_watch_n(0, before_del + 1));
+  int before_recreate = atomic_load(&g_watch_calls);
+  write_atomic_file(dir_tmpl, g_watch_path, two_active);
+  assert(wait_for_watch_n(2, before_recreate + 1));
+
+  // In-place overwrite without rename is also detected via the file vnode watch.
+  int before_inplace = atomic_load(&g_watch_calls);
+  FILE* f = fopen(g_watch_path, "w");
+  assert(f != NULL);
+  assert(fputs(one_unread, f) >= 0);
+  assert(fclose(f) == 0);
+  assert(wait_for_watch_n(1, before_inplace + 1));
+
+  // Unwatch + re-watch on a missing file followed by ccm_poll() recovers cleanly.
+  dispatch_sync(q, ^{ ccm_unwatch(); });
+  assert(unlink(g_watch_path) == 0);
+  atomic_store(&g_watch_calls, 0);
+  atomic_store(&g_watch_last_n, -1);
+  dispatch_sync(q, ^{ ccm_watch_on(g_watch_path, q, on_test_watch_changed); });
+  write_atomic_file(dir_tmpl, g_watch_path, two_active);
+  dispatch_sync(q, ^{ ccm_poll(); });
+  assert(atomic_load(&g_watch_calls) >= 1 && atomic_load(&g_watch_last_n) == 2);
+
+  dispatch_sync(q, ^{ ccm_unwatch(); });
+  dispatch_release(q);
+  dispatch_release(g_watch_sem);
+  g_watch_sem = NULL;
+  unlink(g_watch_path);
+  unlink(sibling);
+  rmdir(dir_tmpl);
+}
+
 static void test_proc(void) {
   char self[PROC_PIDPATHINFO_MAXSIZE];
   assert(proc_pidpath(getpid(), self, sizeof(self)) > 0);
@@ -534,6 +649,7 @@ int main(void) {
   test_model();
   test_autofocus_model();
   test_ccm();
+  test_ccm_watch();
   test_papp_and_colors();
   test_config();
   test_proc();
