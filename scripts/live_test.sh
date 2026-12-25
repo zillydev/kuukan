@@ -101,7 +101,7 @@ if live try; then fail "try: needs a branch"; else expect "try: needs a branch" 
 # A step that fails stops the rest, and back undoes what ran.
 g branch -q both main && g checkout -q both && echo both >"$T/repo/spacesd/src/spacesd.c" && echo both >"$T/repo/sketchybar/sketchybarrc" && commit both && g checkout -q main
 rm -f "$T/repo/.git/live-commit"
-if FAIL="make" real try both; then fail "try: a failed build stops"; else expect "try: a failed build stops" 'applying it failed' 'make -C .* back' '!kickstart' '!sketchybar --reload'; fi
+if FAIL="make" real try both; then fail "try: a failed build stops"; else expect "try: a failed build stops" 'applying heads/[a-z_]+ failed' 'make -C .* back' '!kickstart' '!sketchybar --reload'; fi
 # Until one run finishes, every run applies all that differs from the last full one and from each half-applied one.
 try_steps=('make -C .*/spacesd bin/spacesd DEPLOY=1' 'launchctl kickstart' 'sketchybar --reload' '!nothing on the desktop changes')
 live try both
@@ -110,9 +110,17 @@ real try both
 expect "try: again after a failed one, applies all of it" "${try_steps[@]}"
 real try both
 expect "try: again after one that worked, applies nothing" 'nothing on the desktop changes'
-if FAIL="make" real back; then fail "back: a failed build stops"; else expect "back: a failed build stops" 'applying it failed'; fi
+if FAIL="make" real back; then fail "back: a failed build stops"; else expect "back: a failed build stops" 'applying heads/[a-z_]+ failed'; fi
 real back
 expect "back: again after a failed one, applies all of it" "${try_steps[@]}"
+# The next run uses the checkout's live.sh, so a failed run leaves the version that wrote the record checked out.
+mkdir -p "$T/repo/scripts" && g checkout -q -b newer both && cp "$ROOT/scripts/live.sh" "$ROOT/scripts/check-skhd-link.sh" "$T/repo/scripts/" && commit newer && g checkout -q main
+real try newer
+if FAIL="sketchybar" real back; then fail "back: a failed reload stops"; else expect "back: a failed reload stops" 'applying .*main failed' 'the checkout is back on [0-9a-f]{40}'; fi
+[[ "$(g rev-parse HEAD)" == "$(g rev-parse newer)" && ! -e "$T/repo/.git/land.lock" ]] && ok "back: a failed one keeps the newer live.sh checked out" || fail "back: a failed one left $(g log -1 --format=%s) checked out"
+out="$(PATH="$T/bin:$PATH" LIVE_MAIN="$T/repo" LIVE_ALLOW_AGENT=1 LIVE_AGENTS="$T/agents" LIVE_CONFIG_DIR="$T/cfg" "$T/repo/scripts/live.sh" back 2>&1)"
+expect "back: again to a commit with another live.sh, applies all of it" "${try_steps[@]}" 'back on main'
+[[ "$(g branch --show-current)" == main && "$(cat "$T/repo/.git/live-commit")" == "$(g rev-parse main)" ]] && ok "back: again ends on main" || fail "back: again ends on main"
 g branch -q before main && g -c user.name=t -c user.email=t@example.com merge -q --no-gpg-sign --squash both >/dev/null 2>&1 && commit "merge both"
 if FAIL="sketchybar" real deploy; then fail "deploy: a failed reload stops"; else expect "deploy: a failed reload stops" 'applying main failed'; fi
 real deploy
@@ -164,7 +172,7 @@ expect "try: daemon warns when ax=0" 'WARNING: spacesd does not have Accessibili
 FAKE_AX=1 real back
 expect "back: daemon quiet when ax=1" 'launchctl kickstart' '!WARNING: spacesd does not have Accessibility'
 printf '#!/bin/sh\necho "spacesd not running" >&2\nexit 1\n' >"$T/repo/spacesd/bin/spacesd"
-if LIVE_STATUS_WAIT=1 real try daemon_ax; then fail "try: a daemon that never comes up fails"; else expect "try: a daemon that never comes up fails" 'spacesd does not answer after its restart' '/tmp/spacesd.err.log' 'applying it failed'; fi
+if LIVE_STATUS_WAIT=1 real try daemon_ax; then fail "try: a daemon that never comes up fails"; else expect "try: a daemon that never comes up fails" 'spacesd does not answer after its restart' '/tmp/spacesd.err.log' 'applying heads/[a-z_]+ failed'; fi
 rm "$T/repo/spacesd/bin/spacesd"
 real back
 rm -rf "$T/repo/spacesd/bin"

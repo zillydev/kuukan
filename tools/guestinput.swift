@@ -5,6 +5,7 @@
 //   guestinput click X Y          left click at screen points
 //   guestinput rclick X Y
 //   guestinput move X Y
+//   guestinput drag X1 Y1 X2 Y2   left-button drag, e.g. a window by its title bar
 //   guestinput clear-notifications   closes every banner and alert stack; prints how many
 import AppKit
 import ApplicationServices
@@ -88,6 +89,19 @@ func click(_ at: CGPoint, right: Bool) {
     post(CGEvent(mouseEventSource: nil, mouseType: up, mouseCursorPosition: at, mouseButton: button))
 }
 
+// In small steps, because the window server starts a window drag only after the pointer has moved a little.
+func drag(from: CGPoint, to: CGPoint) {
+    let steps = 30
+    post(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: from, mouseButton: .left))
+    post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: from, mouseButton: .left))
+    for i in 1...steps {
+        let part = Double(i) / Double(steps)
+        let at = CGPoint(x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part)
+        post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: at, mouseButton: .left))
+    }
+    post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: to, mouseButton: .left))
+}
+
 func axValue(_ element: AXUIElement, _ name: String) -> AnyObject? {
     var value: AnyObject?
     AXUIElementCopyAttributeValue(element, name as CFString, &value)
@@ -115,10 +129,11 @@ case "click": click(point(Array(args.dropFirst())), right: false)
 case "rclick": click(point(Array(args.dropFirst())), right: true)
 case "move":
     post(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point(Array(args.dropFirst())), mouseButton: .left))
+case "drag": drag(from: point(Array(args.dropFirst())), to: point(Array(args.dropFirst(3))))
 case "clear-notifications":
     guard AXIsProcessTrusted() else { fail("guestinput has no Accessibility grant") }
     let center = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.notificationcenterui").first
     let windows = center.map { axValue(AXUIElementCreateApplication($0.processIdentifier), kAXWindowsAttribute) as? [AXUIElement] ?? [] } ?? []
     print(windows.reduce(0) { $0 + clearNotifications($1) })
-default: fail("usage: guestinput key CHORD | click X Y | rclick X Y | move X Y | clear-notifications")
+default: fail("usage: guestinput key CHORD | click X Y | rclick X Y | move X Y | drag X1 Y1 X2 Y2 | clear-notifications")
 }

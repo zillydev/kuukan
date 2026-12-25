@@ -2,6 +2,7 @@
 #pragma once
 #include <CoreGraphics/CoreGraphics.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 void sync_now(void);
 void schedule_sync(void);
@@ -12,6 +13,13 @@ void mirrors_remember(void);
 // The mirror on record for the workspace g_sp[p], or -1. Positions say who is shown together, not whose mirror it is.
 int mirror_on_record(int p);
 bool mirrors_swapped(void);
+// A mirror the user names is theirs from then on. Off the record, it stays safe also when the names cannot be read later.
+void mirrors_forget_named(void);
+// Notes which windows are on display 2, to put them back after a display change. Not every move sends an event, so the
+// 5 s sweep does this too.
+void snapshot_mirror_windows(void);
+// For a window the user sends elsewhere: a display change that is still settling must not bring it back.
+void forget_mirror_window(uint32_t wid);
 // After a move that may not have reached both displays: puts the mirrors back in the order of their recorded primaries.
 void mirror_order_unknown(void);
 void mirror_connect_manual(void);

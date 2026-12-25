@@ -195,13 +195,23 @@ apply() {
 # move TARGET [--detach]: checks TARGET out in the main checkout and applies the difference.
 move() {
   local old new
+  from="" # global, because the EXIT trap reads it after this function is gone
   clean
   if [[ -s "$STAMP" ]]; then old="$(applied)"; else old="$(git -C "$MAIN" rev-parse HEAD)"; fi
   new="$(git -C "$MAIN" rev-parse "$1^{commit}")"
   check_link "$old" "$new"
-  [[ -n "${LIVE_DRY:-}" ]] || git -C "$MAIN" checkout -q "$@"
-  apply "$old" "$new" \
-    || die "the live checkout is on $(git -C "$MAIN" describe --all --always HEAD) but applying it failed; fix that and run this again, or return with: make -C $MAIN back"
+  from="$(git -C "$MAIN" symbolic-ref --short -q HEAD || git -C "$MAIN" rev-parse HEAD)"
+  # The next run uses the checkout's live.sh, and another version may misread the record of an unfinished apply. So until
+  # the apply is done, however this run ends, the checkout goes back to the version that wrote it.
+  if [[ -z "${LIVE_DRY:-}" ]]; then
+    git -C "$MAIN" diff --quiet HEAD "$new" -- scripts/live.sh \
+      || trap 'git -C "$MAIN" checkout -q "$from" && echo "live: the checkout is back on $from" >&2; rm -rf "$LOCK"' EXIT
+    git -C "$MAIN" checkout -q "$@"
+  fi
+  if ! apply "$old" "$new"; then
+    die "applying $(git -C "$MAIN" describe --all --always "$new") failed; fix that and run this again, or return with: make -C $MAIN back"
+  fi
+  [[ -n "${LIVE_DRY:-}" ]] || trap 'rm -rf "$LOCK"' EXIT
 }
 
 case ${1:-} in

@@ -20,7 +20,8 @@ What changed in each release, written for people using kuukan. Build-time and in
 
 ### Fixed
 - **Moving a space (`shift+alt+h`/`l`) crashing the Dock:** several moves in a row all work, and the space keeps its windows' focus.
-- **Workspaces and mirrors removed by mistake, with two displays:** `spacesd` removes a space by itself only when it is empty, unnamed and on record as the mirror of a workspace that is gone, and one wrong answer from macOS no longer makes `alt+w`, `alt+r`, `alt+n`, a move or a display change act on another space.
+- **Workspaces and mirrors removed by mistake, with two displays:** `spacesd` removes a space by itself only when it is empty, unnamed and on record as the mirror of a workspace that is gone, and one wrong answer from macOS no longer makes `alt+w`, `alt+r`, `alt+n`, `shift+alt+1`…`0`, a move or a display change act on another space. A space you have named stays, even when its saved name cannot be read.
+- **Windows pulled to another workspace when the second display changes:** unplugging or reconfiguring it leaves a window where you put it, or where another program moved it more than 5 seconds before, also right after a `shift+alt+1`…`0`, and a space of your own on the second display keeps its windows.
 - **A space renamed on a full disk:** the rename says it is not saved yet, and `spacesd` saves it once it can.
 - **Native fullscreen windows mixing up workspaces:** a fullscreen window's space shows `󰊓` on the bar and no longer renumbers the workspaces after it, and with two displays every workspace keeps its own mirror, so unplugging the display returns windows to the right workspace.
 - **Space hotkeys past the last workspace, with two displays:** `alt+4` and `shift+alt+4` do nothing when there are three workspaces, instead of focusing workspace 1 or sending the window there.
@@ -41,7 +42,7 @@ What changed in each release, written for people using kuukan. Build-time and in
 - **Turning off the `restart_yabai` hotkey:** `make apply` renders the other hotkeys instead of stopping without a message.
 - **`make install` without Homebrew's OpenSSL:** the `spacesd-selfsign` certificate can be made with the `openssl` macOS ships, and its unencrypted private key is deleted even when a step fails.
 - **A deploy that leaves `spacesd` down:** `make try`, `make back` and `make deploy` fail, naming the log, when the restarted `spacesd` does not answer.
-- **Running `make try`, `make back` or `make deploy` again after a failed step:** the second run applies everything the failed one left undone instead of reporting that nothing changes.
+- **Running `make try`, `make back` or `make deploy` again after a failed step:** the second run applies everything the failed one left undone instead of reporting that nothing changes, also when it goes back to an older version.
 - **Deploys that kept the old `spacesd`:** a change to its build settings rebuilds it, and a build whose signing fails is retried by the next run instead of counting as done.
 - **Hotkey changes that never reached `skhd`:** `make apply`, `make try`, `make back` and `make deploy` stop before changing anything on the desktop, naming the fix, when `~/.config/skhd/skhdrc` does not link to the rendered `~/.config/kuukan/skhdrc`.
 - **Stale Space session badges after atomic `session-status.json` updates:** `spacesd` keeps a permanent kqueue watch on the parent directory alongside the file watch, filters unrelated sibling files by `stat` signature, refreshes window membership when an unknown host window appears, and re-verifies the watcher on the 5 s sweep so rapid atomic renames can no longer strand badges on a stale state.

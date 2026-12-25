@@ -212,13 +212,16 @@ static void focus_windowed_half(uint64_t sid) {
   if (dock >= 0 && yabai_agrees(dock)) yabai_cmdf(err, sizeof(err), "space --focus %d", g_sp[dock].mc);
 }
 
+static void refuse_unclear(char* reply, size_t rsz) {
+  snprintf(reply, rsz, "err: the space list is unclear, try again");
+  schedule_sync(); // the table now holds that list
+}
+
 // The workspace a command is about, or -1 with the reply set.
 static int command_primary(char* reply, size_t rsz) {
   int p = settled_primary();
-  if (p < 0) {
-    snprintf(reply, rsz, "err: the space list is unclear, try again");
-    schedule_sync(); // the table now holds that list
-  } else if (mirrors_swapped()) { snprintf(reply, rsz, "refused: the displays have traded places"); return -1; }
+  if (p < 0) refuse_unclear(reply, rsz);
+  else if (mirrors_swapped()) { snprintf(reply, rsz, "refused: the displays have traded places"); return -1; }
   return p;
 }
 
@@ -334,6 +337,7 @@ static void cmd_rename(const char* name, char* reply, size_t rsz) {
   int num = g_sp[p].num;
   bool saved = names_set(uuid, name);
   if (name && *name && !name_for_uuid(uuid)) { snprintf(reply, rsz, "err: no room for the name, try again"); return; }
+  mirrors_forget_named();
   render(false);
   snprintf(reply, rsz, "ok: %d=%s%s", num, name ? name : "",
            saved ? "" : " (not saved yet, trying again; see the log)");
@@ -341,7 +345,7 @@ static void cmd_rename(const char* name, char* reply, size_t rsz) {
 
 static void cmd_send(const char* target, char* reply, size_t rsz) {
   g_app_gen++;
-  rebuild_spaces();
+  if (!settled_spaces()) { refuse_unclear(reply, rsz); return; }
   int t = find_target(target, reply, rsz);
   if (t < 0) return;
   int p = (g_sp[t].display == 1) ? t : (g_sp[t].pair >= 0 ? g_sp[t].pair : t);
@@ -365,6 +369,7 @@ static void cmd_send(const char* target, char* reply, size_t rsz) {
   if (!yabai_agrees(dest)) { snprintf(reply, rsz, "err: yabai out of sync"); return; }
   struct rect before;
   bool has_before = window_live_rect(wid, &before);
+  forget_mirror_window(wid); // first, as yabai may still carry out a command it did not answer
   if (!yabai_cmdf(err, sizeof(err), "window %u --space %d", wid, g_sp[dest].mc)) {
     snprintf(reply, rsz, "err: move: %s", err);
     return;

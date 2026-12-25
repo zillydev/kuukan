@@ -54,7 +54,9 @@ static const char* const FAULTS[F_KINDS] = {
 static struct { enum fault_kind kind; uint64_t sid, until; int after, reads; } v_fault;
 static uint64_t v_us;
 static int v_faults_hit;
-static int v_leaves_after = -1; // space A is gone from the list after this one
+static int v_reads_left = -1; // v_then runs before the list after this many more
+static void (*v_then)(void);
+static int v_create_lag; // lists that still lack a space yabai has just made
 
 static bool wrong(enum fault_kind kind) {
   if (v_fault.kind != kind) return false;
@@ -69,7 +71,7 @@ static bool wrong(enum fault_kind kind) {
   return true;
 }
 
-static bool v_silent;
+static bool v_silent, v_is_late; // late: yabai carries out what spacesd gave up on, and it may no longer fit
 static char v_hang_on[16], v_late[64];
 static int v_moves_until_hang = -1;
 
@@ -154,7 +156,7 @@ CGDirectDisplayID CGMainDisplayID(void) { return 1; }
 CGDirectDisplayID CGDisplayGetDisplayIDFromUUID(CFUUIDRef uuid) { (void)uuid; return 2; }
 CFArrayRef SLSCopyManagedDisplaySpaces(int cid) {
   (void)cid;
-  if (v_leaves_after >= 0 && v_leaves_after-- == 0) v_remove(v_named("A"));
+  if (v_reads_left >= 0 && v_reads_left-- == 0) v_then();
   uint64_t off = v_fault.sid;
   bool missing = wrong(F_MISSING), untyped = wrong(F_UNTYPED), mistyped = wrong(F_WRONG_TYPE), moved = wrong(F_WRONG_DISPLAY);
   if (wrong(F_NO_LIST)) return NULL;
@@ -246,15 +248,22 @@ bool yabai_sa_space_destroy(uint64_t sid) {
   if (i < 0) return true;
   v_destroys++;
   if (v_judge) v_judge(i);
-  int home = v_sp[i].display == 1 ? 0 : i;
+  int home = 0;
+  while (home < v_nsp - 1 && (home == i || v_sp[home].display != v_sp[i].display)) home++;
   for (int w = 0; w < v_nwin; w++) if (v_win[w].sid == sid) v_win[w].sid = v_sp[home].sid;
   v_remove(i);
   return true;
 }
-bool yabai_sa_window_to_space(uint64_t sid, uint32_t wid) {
-  for (int w = 0; w < v_nwin; w++) if (v_win[w].wid == wid && wid != v_stuck_wid) v_win[w].sid = sid;
-  return true;
+static void (*v_judge_window)(uint32_t wid, uint64_t from, uint64_t to); // sees each window spacesd moves, just before
+static void (*v_judge_space)(int i, bool carried); // and each space, reordered or carried to the other display
+static void move_win(uint32_t wid, uint64_t sid) {
+  for (int w = 0; w < v_nwin; w++) {
+    if (v_win[w].wid != wid || v_win[w].sid == sid || v_at(sid) < 0) continue;
+    if (v_judge_window) v_judge_window(wid, v_win[w].sid, sid);
+    if (wid != v_stuck_wid) v_win[w].sid = sid;
+  }
 }
+bool yabai_sa_window_to_space(uint64_t sid, uint32_t wid) { move_win(wid, sid); return true; }
 bool yabai_sa_window_order(uint32_t wid, int32_t o, uint32_t r) { (void)wid; (void)o; (void)r; return true; }
 bool yabai_silent(void) { return v_silent; }
 int yabai_display_count(void) { return v_silent ? -1 : v_ndisp; }
@@ -271,7 +280,17 @@ bool yabai_parse_space_uuid(const char* js, size_t len, char* out, size_t n) {
   snprintf(out, n, "%s", js + 1);
   return true;
 }
-bool yabai_parse_window(const char* js, size_t len, uint32_t* wid, int* space, pid_t* pid) { (void)js; (void)len; (void)wid; (void)space; (void)pid; return false; }
+bool yabai_parse_window(const char* js, size_t len, uint32_t* wid, int* space, pid_t* pid) {
+  (void)js; (void)len;
+  for (int i = 0; i < v_nwin; i++) {
+    if (v_win[i].wid != v_focused) continue;
+    *wid = v_focused;
+    *space = v_at(v_win[i].sid) + 1;
+    *pid = 100;
+    return true;
+  }
+  return false;
+}
 bool yabai_parse_window_detail(const char* js, size_t len, struct yabai_win_info* o) {
   (void)js; (void)len;
   *o = (struct yabai_win_info){.wid = v_focused, .pid = 100, .is_floating = true, .has_frame = true};
@@ -280,30 +299,62 @@ bool yabai_parse_window_detail(const char* js, size_t len, struct yabai_win_info
 }
 
 static const char* v_enter_fullscreen;
+static int v_mistype_new = -1; // the list, counted from its creation, that calls v_enter_fullscreen a normal space
+static int v_new_display;
+static void new_space_listed(void) {
+  char uuid[40];
+  snprintf(uuid, sizeof(uuid), "new-%llu", (unsigned long long)v_next_sid + 1);
+  v_insert(v_new_display, uuid, false);
+}
 static void yabai_run(const char* cmd) {
   int a, b;
   char uuid[40];
+  if (sscanf(cmd, "window %d --space %d", &a, &b) == 2) {
+    if (b >= 1 && b <= v_nsp) move_win((uint32_t)a, v_sp[b - 1].sid);
+    return;
+  }
   if (strncmp(cmd, "space --create", 14) == 0) {
     int d = 0;
     sscanf(cmd, "space --create %d", &d);
     bool workspace = d == 1;
     if (d < 1 || d > v_ndisp) d = 1;
-    if (v_enter_fullscreen) v_sp[v_at(v_insert(1, v_enter_fullscreen, false))].type = 4;
-    v_enter_fullscreen = NULL;
+    if (v_enter_fullscreen) {
+      uint64_t f = v_insert(1, v_enter_fullscreen, false);
+      v_sp[v_at(f)].type = 4;
+      v_enter_fullscreen = NULL;
+      if (v_mistype_new >= 0) {
+        v_fault.kind = F_WRONG_TYPE;
+        v_fault.sid = f;
+        v_fault.after = v_mistype_new;
+        v_fault.reads = 1;
+        v_mistype_new = -1;
+      }
+    }
+    if (v_create_lag > 0) {
+      v_reads_left = v_create_lag;
+      v_create_lag = 0;
+      v_new_display = d;
+      v_then = new_space_listed;
+      return;
+    }
     snprintf(uuid, sizeof(uuid), "new-%llu", (unsigned long long)v_next_sid + 1);
     uint64_t made = v_insert(d, uuid, false);
     if (!workspace) v_may_mirror[made] = true;
   } else if (sscanf(cmd, "space %d --move %d", &a, &b) == 2) {
     if (a > v_nsp || b > v_nsp || v_sp[a - 1].display != v_sp[b - 1].display) return; // carried out too late to make sense
     if (v_sp[a - 1].visible) v_dock_crashes++;
+    if (v_judge_space && !v_is_late) v_judge_space(a - 1, false);
     v_move(a - 1, b - 1);
   } else if (sscanf(cmd, "space %d --display %d", &a, &b) == 2) {
     if (a > v_nsp || b > v_ndisp || v_sp[a - 1].display == b) return;
     if (v_sp[a - 1].visible) v_dock_crashes++;
+    if (v_judge_space && !v_is_late) v_judge_space(a - 1, true);
     struct vspace s = v_sp[a - 1];
     v_remove(a - 1);
     int i = v_at(v_insert(b, s.uuid, false));
     v_sp[i].sid = s.sid;
+    if (!s.visible) return;
+    for (i = 0; i < v_nsp; i++) if (v_sp[i].display == s.display) { v_show(v_sp[i].sid); break; }
   }
 }
 bool yabai_cmdf(char* err, size_t errsz, const char* fmt, ...) {
@@ -328,7 +379,9 @@ static void yabai_wakes(void) {
   v_silent = false;
   v_hang_on[0] = '\0';
   v_moves_until_hang = -1;
+  v_is_late = true;
   yabai_run(v_late);
+  v_is_late = false;
   v_late[0] = '\0';
 }
 
@@ -407,6 +460,8 @@ static void world(void) {
   v_ntimers = v_nsp = v_nwin = g_nnames = v_dock_crashes = v_destroys = 0;
   v_now = v_seq = v_next_sid = v_untyped_sid = 0;
   v_fault.kind = F_NONE;
+  v_reads_left = v_mistype_new = -1;
+  v_create_lag = 0;
   memset(v_may_mirror, 0, sizeof(v_may_mirror));
   v_stuck_wid = v_focused = 0;
   v_frame = CGRectMake(0, 40, 500, 400);
@@ -438,6 +493,16 @@ static void world(void) {
 static void settle(void) {
   for (int i = 0; i < 20; i++) { schedule_sync(); run_ms(1000); }
 }
+// What spacesd.c's 5 s timer does to the state under test.
+static void five_second_sweep(void) {
+  rebuild_windows();
+  snapshot_mirror_windows();
+  names_retry_save();
+}
+static void keep_sweeping(void) {
+  five_second_sweep();
+  spacesd_after_ms(5000, ^{ keep_sweeping(); });
+}
 static void fault(enum fault_kind kind, const char* uuid, int after, int reads) {
   v_fault.kind = kind;
   v_fault.sid = sid_of(uuid);
@@ -446,7 +511,22 @@ static void fault(enum fault_kind kind, const char* uuid, int after, int reads) 
   v_fault.reads = reads;
 }
 
+static void after_reads(int n, void (*what)(void)) {
+  v_reads_left = n;
+  v_then = what;
+}
+static void a_leaves(void) { v_remove(v_named("A")); }
+
 static void test_move(void) {
+  // X has no mirror, so ranks pair every other workspace with the wrong one; the mirrors on record go along.
+  world();
+  v_insert(1, "X", false);
+  v_move(v_named("X"), 1);
+  v_show(v_active = sid_of("B"));
+  expect("move by record", run(2, "move", "right"), "ok");
+  run_ms(5000);
+  expect("move by record", order(), "P X A C B | a c b");
+
   world();
   expect("move", run(2, "move", "right"), "ok");
   run_ms(5000);
@@ -500,6 +580,18 @@ static void test_create(void) {
   assert(name_for_uuid("F") == NULL);
   for (int i = 0; i < g_nnames; i++) if (strcmp(g_names[i].name, "notes") == 0) assert(strncmp(g_names[i].uuid, "new-", 4) == 0);
   assert(v_named("F") >= 0);
+
+  // The new space is listed late, and one list before that calls F a normal space.
+  for (int after = 0; after < 8; after++) {
+    world();
+    v_enter_fullscreen = "F";
+    v_create_lag = 3;
+    v_mistype_new = after;
+    run(2, "create", "notes");
+    assert(name_for_uuid("F") == NULL);
+    settle();
+    assert(v_named("F") >= 0 && v_destroys == 0);
+  }
   printf("ok    world: create takes no returning or fullscreen space for the new one\n");
 }
 
@@ -547,6 +639,15 @@ static void test_sweep(void) {
       expect("missed read", order(), "P A B C | a b c");
       expect("missed read", saved(g_pairs_path), "a A\nb B\nc C\n");
     }
+  }
+
+  // C is missing long enough for two lists to agree, and no event follows to correct that; the last look has it again.
+  for (int reads = 1; reads <= 6; reads++) {
+    world();
+    fault(F_MISSING, "C", 0, reads);
+    schedule_sync();
+    run_ms(4000);
+    expect("missing for a while", order(), "P A B C | a b c");
   }
 
   // Leaving fullscreen: the dying space is listed without a type, on either display.
@@ -656,12 +757,13 @@ static void test_displays(void) {
   printf("ok    world: swapped displays, an empty UUID, unplugs and a late yabai cost no space or window\n");
 }
 
-static void unplug(void) {
+static void unplug_for(uint64_t ms) {
   v_ndisp = 1;
   for (int i = 0; i < v_nsp; i++) { v_sp[i].display = 1; v_sp[i].visible = i == 1; }
   on_display_reconfig(2, 0, NULL);
-  run_ms(20000);
+  run_ms(ms);
 }
+static void unplug(void) { unplug_for(20000); }
 
 // However workspaces and mirrors came to be out of step, spacesd's own mirrors leave with the display.
 static void test_mismatch(void) {
@@ -769,6 +871,8 @@ static void test_spare(void) {
   v_untyped_sid = sid_of("A");
   expect("no type", (spare_space(sid_of("c"), why, sizeof(why)), why), "kept: the space list is unclear");
   v_untyped_sid = 0;
+  fault(F_NO_WINDOWS, "b", 0, 1);
+  expect("windows missed once", (spare_space(sid_of("b"), why, sizeof(why)), why), "kept: it holds windows");
 
   // A visible space leaves the screen before it is carried to the other display.
   v_show(sid_of("b"));
@@ -854,6 +958,26 @@ static void test_names(void) {
   names_retry_save();
   expect("names read later", saved(g_names_path), "A=lost\nC=mail\n");
 
+  // A leftover mirror the user has named stays, though spacesd restarts and cannot read the name.
+  world();
+  add_win(3, "c");
+  v_stuck_wid = 3;
+  unplug();
+  v_nwin--;
+  v_show(v_active = sid_of("c"));
+  settle();
+  assert(strncmp(run(2, "rename", "music"), "ok", 2) == 0);
+  assert(chmod(g_names_path, 0) == 0);
+  g_nnames = 0;
+  names_load_or_migrate();
+  v_ndisp = 2;
+  v_insert(2, "blank", true);
+  on_display_reconfig(2, 0, NULL);
+  run_ms(60000);
+  assert(v_named("c") >= 0 && !strstr(saved(g_pairs_path), "c C"));
+  assert(chmod(g_names_path, 0600) == 0);
+  names_retry_save();
+
   // Nor do mirrors pile up while it cannot be read.
   world();
   assert(chmod(g_names_path, 0) == 0);
@@ -876,11 +1000,20 @@ static void test_names(void) {
     world();
     for (int i = 0; g_nnames < MAX_NAMES; i++) snprintf(g_names[g_nnames].uuid, 40, "gone%d", i), snprintf(g_names[g_nnames++].name, 64, "old");
     v_show(v_active = sid_of("B"));
-    v_leaves_after = calls;
+    after_reads(calls, a_leaves);
     run(2, "rename", "mine");
-    v_leaves_after = -1;
+    v_reads_left = -1;
     expect("C keeps its name", name_for_uuid("C"), "mail");
     if (strncmp(v_reply, "ok", 2) == 0) expect("B is named", name_for_uuid("B"), "mine");
+  }
+
+  // One list without C, whose name is the oldest, does not cost C that name.
+  for (int after = 0; after < 10; after++) {
+    world();
+    for (int i = 0; g_nnames < MAX_NAMES; i++) snprintf(g_names[g_nnames].uuid, 40, "gone%d", i), snprintf(g_names[g_nnames++].name, 64, "old");
+    fault(F_MISSING, "C", after, 1);
+    run(2, "rename", "mine");
+    expect("C keeps its name", name_for_uuid("C"), "mail");
   }
   printf("ok    world: a name that could not be saved is reported and saved later\n");
 }
@@ -927,6 +1060,18 @@ static void test_wrong_target(void) {
     fault(F_ONE_DISPLAY, "A", after, 1);
     run_ms(20000);
     expect("one display for a moment", outcome(), untouched);
+    unplug();
+    expect("a real unplug later", order(), "P A B C");
+  }
+
+  // A mirror listed on display 1 once, while a connect looks for leftovers, is not one.
+  for (int f = 0; f < 3 * 12; f++) {
+    world();
+    on_display_reconfig(2, 0, NULL);
+    fault(F_WRONG_DISPLAY, all[4 + f % 3], f / 3, 1);
+    run_ms(20000);
+    expect("mirror on display 1 for a moment", outcome(), untouched);
+    assert(v_destroys == 0);
   }
 
   // Closing a workspace whose mirror is not on record, or not where it is expected, leaves what is there.
@@ -1000,6 +1145,196 @@ static void violated(const char* what, const char* uuid) {
   exit(1);
 }
 
+// Two displays with a fullscreen space F after A, or after a, and windows 7 to 9 on c, C and F.
+static void world_with_fullscreen(const char* after) {
+  world();
+  int i = v_named(after);
+  v_sp[v_at(v_insert(v_sp[i].display, "F", false))].type = 4;
+  v_move(v_named("F"), v_named(after) + 1);
+  add_win(7, "c");
+  add_win(8, "C");
+  add_win(9, "F");
+  sync_now();
+}
+
+// One wrong answer during a send leaves the window where a good day would put it, or where it was.
+static void test_send(void) {
+  const char* all[] = {"P", "A", "F", "B", "C", "a", "b", "c"};
+  const enum fault_kind kinds[] = {F_MISSING, F_UNTYPED, F_WRONG_TYPE, F_WRONG_DISPLAY, F_ONE_DISPLAY};
+  // Window 1 is on A and window 2 on b.
+  const struct { uint32_t wid; const char *target, *want; } sends[] = {
+    {1, "w1", "a"}, {1, "w2", "B"}, {1, "w3", "C"}, {1, "1", "P"}, {2, "w1", "A"}, {2, "w2", "B"}, {2, "w3", "C"}, {2, "1", "P"},
+  };
+  for (int s = 0; s < 8; s++) {
+    for (int f = -1; f < 5 * 8 * 6 * 2; f++) {
+      world_with_fullscreen("A");
+      v_focused = sends[s].wid;
+      char start[40];
+      snprintf(start, sizeof(start), "%s", space_of(v_focused));
+      if (f >= 0) fault(kinds[f % 5], all[f / 5 % 8], f / 40 % 6, f < 240);
+      run(2, "send", sends[s].target);
+      v_fault.kind = F_NONE;
+      if (f >= 0 && strncmp(v_reply, "err", 3) == 0 && strcmp(space_of(v_focused), start) == 0) continue;
+      if (strcmp(space_of(v_focused), sends[s].want) != 0 && f >= 0)
+        printf("send %s from %s, %s %s after %d: %s\n", sends[s].target, start, FAULTS[kinds[f % 5]], all[f / 5 % 8], f / 40 % 6, v_reply);
+      expect("wrong answer during a send", space_of(v_focused), sends[s].want);
+    }
+  }
+  printf("ok    world: a window is sent to the space asked for, or not at all\n");
+}
+
+static void expect_windows(const char* what, const char* const want[5]) {
+  const uint32_t wids[] = {1, 2, 7, 8, 9};
+  for (int w = 0; w < 5; w++) expect(what, space_of(wids[w]), want[w]);
+}
+
+// Where windows were at the last sync is what an unplug or a reconfiguration later puts them back to.
+static void test_window_snapshot(void) {
+  const char* all[] = {"P", "A", "B", "C", "a", "F", "b", "c"};
+  const enum fault_kind kinds[] = {F_NONE, F_MISSING, F_UNTYPED, F_WRONG_TYPE, F_WRONG_DISPLAY, F_NO_WINDOWS};
+  for (int f = 0; f < 2 * 6 * 8 * 6; f++) {
+    world_with_fullscreen("a");
+    fault(kinds[f / 2 % 6], all[f / 12 % 8], f / 96, 1);
+    schedule_sync();
+    run_ms(10);
+    v_fault.kind = F_NONE;
+    if (f % 2) unplug();
+    else { on_display_reconfig(2, 0, NULL); run_ms(20000); }
+    const char* const together[] = {"A", "b", "c", "C", "F"}; // windows 1, 2, 7, 8 and 9
+    const char* const alone[] = {"A", "B", "C", "C", "F"};
+    expect_windows(f % 2 ? "unplug" : "reconfigure", f % 2 ? alone : together);
+  }
+
+  // A program moves window 2 to another workspace, which sends no event; the next sweep sees it.
+  for (int how = 0; how < 2; how++) {
+    world();
+    for (int w = 0; w < v_nwin; w++) if (v_win[w].wid == 2) v_win[w].sid = sid_of("C");
+    five_second_sweep();
+    if (how) unplug();
+    else { on_display_reconfig(2, 0, NULL); run_ms(20000); }
+    expect("moved without an event", space_of(2), "C");
+  }
+
+  // macOS drops a mirror and its window during a reconfiguration: the window goes to the workspace.
+  world();
+  on_display_reconfig(2, 0, NULL);
+  for (int w = 0; w < v_nwin; w++) if (v_win[w].wid == 2) v_win[w].sid = sid_of("a");
+  schedule_sync(); // this one must not take that for the user's doing
+  run_ms(20000);
+  expect("thrown off its mirror", space_of(2), "b");
+
+  // A window sent, or moved after the unplug, while the display change still settles is left there.
+  world();
+  v_focused = 2;
+  on_display_reconfig(2, 0, NULL);
+  assert(strncmp(run(2, "send", "w3"), "ok", 2) == 0);
+  run_ms(20000);
+  expect("sent during a display change", space_of(2), "C");
+  world();
+  v_focused = 2;
+  snprintf(v_hang_on, sizeof(v_hang_on), "window");
+  on_display_reconfig(2, 0, NULL);
+  assert(strncmp(run(2, "send", "w3"), "err", 3) == 0);
+  yabai_wakes();
+  run_ms(20000);
+  expect("sent late during a display change", space_of(2), "C");
+
+  // A mirror that cannot be removed at once gives the disconnect a second pass. It brings back a window that is still
+  // on space 1, where macOS put it, and leaves one the user has moved since.
+  for (int moved = 0; moved < 2; moved++) {
+    world();
+    v_stuck_wid = 2;
+    v_remove(v_named("b"));
+    for (int w = 0; w < v_nwin; w++) if (v_win[w].wid == 2) v_win[w].sid = sid_of("P");
+    unplug_for(2000);
+    v_stuck_wid = 0;
+    if (moved) for (int w = 0; w < v_nwin; w++) if (v_win[w].wid == 2) v_win[w].sid = sid_of("C");
+    run_ms(20000);
+    expect("second pass", space_of(2), moved ? "C" : "B");
+    // Later ones have no say in where the user puts it.
+    for (int w = 0; w < v_nwin; w++) if (v_win[w].wid == 2) v_win[w].sid = sid_of("A");
+    for (int n = 0; n < 3; n++) { run(2, "mirror", "disconnect"); run_ms(5000); }
+    expect("moved after an unplug", space_of(2), "A");
+  }
+
+  // Nor does the second pass undo what the user undid of the first.
+  world();
+  v_remove(v_named("b"));
+  for (int w = 0; w < v_nwin; w++) if (v_win[w].wid == 2) v_win[w].sid = sid_of("P");
+  unplug_for(2000);
+  expect("first pass", space_of(2), "B");
+  for (int w = 0; w < v_nwin; w++) if (v_win[w].wid == 2) v_win[w].sid = sid_of("P");
+  run_ms(20000);
+  expect("put back by the user", space_of(2), "P");
+
+  // One wrong answer when the display change is decided, or no list at all just after a drag, moves no window.
+  for (int after = 0; after < 10; after++) {
+    world();
+    on_display_reconfig(2, 0, NULL);
+    run_ms(1400);
+    fault(F_WRONG_DISPLAY, "b", after, 1);
+    run_ms(20000);
+    expect("wrong display while deciding", space_of(2), "b");
+  }
+  world();
+  for (int w = 0; w < v_nwin; w++) if (v_win[w].wid == 2) v_win[w].sid = sid_of("C");
+  fault(F_NO_LIST, "b", 0, 1);
+  schedule_sync();
+  run_ms(10);
+  unplug();
+  expect("no list after a drag", space_of(2), "C");
+
+  // A sweep that finds the list unclear leaves the last good one for alt+N, which does not read it again.
+  world();
+  fault(F_UNTYPED, "B", 0, 10);
+  five_second_sweep();
+  assert(spaces_sound(g_sp, g_nsp));
+
+  // A workspace the user keeps on display 2 is no mirror, so its window stays with it.
+  world();
+  v_insert(2, "X", false);
+  add_win(3, "X");
+  settle();
+  unplug();
+  expect("a workspace on display 2", space_of(3), "X");
+  printf("ok    world: a display change brings windows back only to their own workspace\n");
+}
+
+static int v_gone_by_replug;
+static void display_is_back(void) {
+  v_ndisp = 2;
+  const char* mirrors[] = {"a", "b", "c"};
+  for (int k = 0; k < 3; k++) {
+    int i = v_named(mirrors[k]);
+    if (i < 0) continue;
+    struct vspace s = v_sp[i];
+    v_remove(i);
+    v_sp[v_at(v_insert(2, s.uuid, false))].sid = s.sid;
+  }
+  v_insert(2, "blank", true);
+  v_gone_by_replug = v_destroys;
+  on_display_reconfig(2, 0, NULL);
+}
+
+// Plugged in again while its mirrors are being removed: the one that is on its way out may go, the others stay.
+static void test_replug_midway(void) {
+  for (int after = 1; after < 40; after++) {
+    world();
+    v_ndisp = 1;
+    for (int i = 0; i < v_nsp; i++) { v_sp[i].display = 1; v_sp[i].visible = i == 1; }
+    on_display_reconfig(2, 0, NULL);
+    run_ms(1400);
+    after_reads(after, display_is_back);
+    run_ms(200);
+    if (v_reads_left >= 0) break;
+    assert(v_destroys <= v_gone_by_replug + 1);
+    run_ms(60000);
+    int mirrors, workspaces = count_workspaces(g_sp, g_nsp, &mirrors);
+    assert(workspaces == 3 && mirrors >= 3 && strcmp(space_of(1), "A") == 0); // the blank space stays, unless it is needed
+  }
+  printf("ok    world: a display that is back early keeps its mirrors\n");
+}
+
 // The space spacesd should pair with v_sp[i], counted on the desktop as it is.
 static int true_pair(int i) {
   if (i < 1 || v_ndisp < 2 || v_sp[i].type) return -1;
@@ -1016,10 +1351,11 @@ static int true_primary(void) {
   return i;
 }
 
+static void remember_home(uint64_t sid);
 static void judge(int i) {
   struct vspace* s = &v_sp[i];
   if (s->visible) violated("destroyed a space on screen", s->uuid);
-  if (s->sid == p_closing) { p_closing = 0; return; }
+  if (s->sid == p_closing) { remember_home(s->sid); p_closing = 0; return; } // Dock moves its windows to another space
   if (s->type) violated("destroyed a fullscreen space", s->uuid);
   for (int w = 0; w < v_nwin; w++) if (v_win[w].sid == s->sid) violated("destroyed a space with a window", s->uuid);
   if (name_for_uuid(s->uuid) || p_name[s->sid][0]) violated("destroyed a named space", s->uuid);
@@ -1031,6 +1367,74 @@ static void judge(int i) {
   if (!v_may_mirror[s->sid]) violated("destroyed a workspace", s->uuid);
   if (v_ndisp == 2 && s->display == 2 && v_named(pairs[k].primary) >= 0)
     violated("destroyed the mirror of a workspace that is still there", s->uuid);
+}
+
+
+static char p_cmd[16];                      // the command that is running
+static char p_cmd_of[2][40];                // the workspace it is about, and the space shown with it
+static uint64_t p_send_to;                  // where send must put the window
+static char p_home[256][2][40];             // by window: the workspace whose space was removed under it
+
+static bool on_record(const char* pairs_text, const char* mirror, char* primary) {
+  struct space_pair pairs[MAX_SPACES];
+  int n = pairs_parse(pairs_text, pairs, MAX_SPACES);
+  for (int k = 0; k < n; k++) {
+    if (strcmp(pairs[k].mirror, mirror) != 0) continue;
+    if (primary) snprintf(primary, 40, "%s", pairs[k].primary);
+    return true;
+  }
+  return false;
+}
+// The workspace a space belongs to, by the record before this step and by the one there is now.
+static void workspace_of(uint64_t sid, char out[2][40]) {
+  const char* uuid = v_sp[v_at(sid)].uuid;
+  for (int t = 0; t < 2; t++)
+    if (!on_record(t ? saved(g_pairs_path) : p_pairs, uuid, out[t])) snprintf(out[t], 40, "%s", uuid);
+}
+// Whether sid is one of these workspaces or a mirror of one.
+static bool belongs(uint64_t sid, char homes[2][40]) {
+  char of[2][40];
+  workspace_of(sid, of);
+  for (int x = 0; x < 2; x++) {
+    if (strcmp(homes[x], v_sp[v_at(sid)].uuid) == 0) return true;
+    for (int y = 0; y < 2; y++) if (strcmp(homes[x], of[y]) == 0) return true;
+  }
+  return false;
+}
+// While a display change settles, spacesd goes by where the window was before it.
+static void note_home(uint32_t wid, uint64_t sid) {
+  if (!mirror_busy() || p_home[wid][0][0] == '?') workspace_of(sid, p_home[wid]);
+}
+static void remember_home(uint64_t sid) {
+  for (int w = 0; w < v_nwin; w++) if (v_win[w].sid == sid) note_home(v_win[w].wid, sid);
+}
+static void displays_change(void) {
+  for (int w = 0; w < v_nwin && !mirror_busy(); w++) workspace_of(v_win[w].sid, p_home[v_win[w].wid]);
+}
+
+// Apart from send and alt+w, a window goes only between a workspace and its mirror, or back to where a removed space
+// had it.
+static void judge_window(uint32_t wid, uint64_t from, uint64_t to) {
+  if (strcmp(p_cmd, "send") == 0) {
+    if (wid != v_focused || to != p_send_to) violated("sent a window to the wrong space", v_sp[v_at(to)].uuid);
+    return;
+  }
+  if (strcmp(p_cmd, "destroy") == 0 && belongs(from, p_cmd_of)) return;
+  char home[2][40];
+  workspace_of(from, home);
+  if (belongs(to, home) || belongs(to, p_home[wid])) return;
+  trace("window %u goes from %s to %s", wid, v_sp[v_at(from)].uuid, v_sp[v_at(to)].uuid);
+  violated("moved a window to another workspace", v_sp[v_at(to)].uuid);
+}
+
+static void judge_space(int i, bool carried) {
+  struct vspace* s = &v_sp[i];
+  if (s->sid > v_step_sid) return;
+  if (strcmp(p_cmd, "move") == 0 && !carried && belongs(s->sid, p_cmd_of)) return;
+  bool mirror = on_record(saved(g_pairs_path), s->uuid, NULL);
+  if (!carried && mirror && s->display == 2) return;                           // put back in its workspace's order
+  if (carried && s->display == 2 && (!mirror || p_name[s->sid][0])) return;     // the user's, pulled home on a connect
+  violated(carried ? "carried a space to the other display" : "reordered a space", s->uuid);
 }
 
 static void check_state(void) {
@@ -1067,11 +1471,27 @@ static void step(uint64_t ms) {
 }
 static void command(int argc, const char* a, const char* b) {
   v_step_sid = v_next_sid;
+  int p = true_primary(), m = p >= 0 ? true_pair(p) : -1;
+  snprintf(p_cmd_of[0], 40, "%s", p >= 0 ? v_sp[p].uuid : "?");
+  snprintf(p_cmd_of[1], 40, "%s", m >= 0 && !on_record(saved(g_pairs_path), v_sp[m].uuid, NULL) ? v_sp[m].uuid : "?");
+  snprintf(p_cmd, sizeof(p_cmd), "%s", a);
   run(argc, a, b);
+  p_cmd[0] = '\0';
   trace("%s %s -> %s", a, argc > 1 ? b : "", v_reply);
 }
 
+// The space send wN must put the focused window on: the workspace, or its mirror for a window that is already there.
+static uint64_t true_target(int n) {
+  for (int i = 1; i < v_nsp; i++) {
+    if (v_sp[i].display != 1 || v_sp[i].type || --n > 0) continue;
+    int m = true_pair(i);
+    return m >= 0 && strcmp(space_of(v_focused), v_sp[i].uuid) == 0 ? v_sp[m].sid : v_sp[i].sid;
+  }
+  return 0;
+}
+
 static void drop_space(int i) {
+  remember_home(v_sp[i].sid);
   int to = i > 0 && v_sp[i - 1].display == v_sp[i].display ? i - 1 : i + 1;
   if (to >= v_nsp || v_sp[to].display != v_sp[i].display) return;
   for (int w = 0; w < v_nwin; w++) if (v_win[w].sid == v_sp[i].sid) v_win[w].sid = v_sp[to].sid;
@@ -1105,7 +1525,7 @@ static void one_event(int n) {
   int i = pick(false), to;
   if (i < 0) { command(2, "create", ""); return; }
   arm_fault();
-  switch (rnd(20)) {
+  switch (rnd(22)) {
   case 0: case 1:
     if (v_nsp > 14) return;
     snprintf(id, sizeof(id), "user%d", n);
@@ -1159,6 +1579,7 @@ static void one_event(int n) {
     break;
   }
   case 15:
+    displays_change();
     if (v_ndisp == 2) {
       trace("display unplugged");
       v_ndisp = 1;
@@ -1176,6 +1597,7 @@ static void one_event(int n) {
     on_display_reconfig(2, 0, NULL);
     break;
   case 16:
+    displays_change();
     trace("displays reconfigured");
     on_display_reconfig(2, 0, NULL);
     break;
@@ -1210,6 +1632,30 @@ static void one_event(int n) {
     snprintf(v_hang_on, sizeof(v_hang_on), "%s", rnd(3) == 0 ? "--create" : rnd(2) ? "--move" : "--display");
     trace("yabai will hang on %s", v_hang_on);
     return;
+  case 20: {
+    if (v_nwin == 0) return;
+    int ws = 1 + (int)rnd(4);
+    v_focused = v_win[rnd((unsigned)v_nwin)].wid;
+    p_send_to = true_target(ws);
+    snprintf(id, sizeof(id), "w%d", ws);
+    trace("window %u on %s has the focus", v_focused, space_of(v_focused));
+    command(2, "send", id);
+    int at = v_at(p_send_to);
+    if (strncmp(v_reply, "ok", 2) == 0 && (at < 0 || strcmp(space_of(v_focused), v_sp[at].uuid) != 0))
+      violated("send says ok, but the window is elsewhere", space_of(v_focused));
+    if (strncmp(v_reply, "ok", 2) == 0) p_home[v_focused][0][0] = p_home[v_focused][1][0] = '?';
+    v_focused = 0;
+    break;
+  }
+  case 21:
+    if (v_nwin == 0) return;
+    to = (int)rnd((unsigned)v_nwin);
+    trace("window %u dragged from %s to %s", v_win[to].wid, space_of(v_win[to].wid), v_sp[i].uuid);
+    // While a display change settles, this looks the same as macOS moving the window, which spacesd undoes.
+    if (mirror_busy()) note_home(v_win[to].wid, v_win[to].sid);
+    else p_home[v_win[to].wid][0][0] = p_home[v_win[to].wid][1][0] = '?';
+    v_win[to].sid = v_sp[i].sid;
+    break;
   }
   schedule_sync();
 }
@@ -1223,7 +1669,11 @@ static void random_run(void) {
   v_faults_hit = 0;
   v_step_sid = v_next_sid;
   v_judge = judge;
+  v_judge_window = judge_window;
+  v_judge_space = judge_space;
+  for (int w = 0; w < 256; w++) p_home[w][0][0] = p_home[w][1][0] = '?'; // no space has this UUID
   v_after_step = check_state;
+  keep_sweeping();
   for (int n = 0; n < 25; n++) {
     v_fault.kind = F_NONE;
     if (v_silent && rnd(3) == 0) { trace("yabai answers again"); yabai_wakes(); }
@@ -1297,9 +1747,12 @@ int main(void) {
   snprintf(g_pairs_path, sizeof(g_pairs_path), "%s/mirrors", dir);
   snprintf(g_names_path, sizeof(g_names_path), "%s/names", dir);
   snprintf(g_old_names_path, sizeof(g_old_names_path), "%s/none", dir);
-  if (!getenv("WORLD_LOG")) assert(freopen("/dev/null", "w", stderr));
+  if (!getenv("WORLD_LOG")) assert(freopen("/dev/null", "w", stderr) && setvbuf(stderr, NULL, _IOFBF, 1 << 16) == 0);
   test_rule();
   test_wrong_target();
+  test_send();
+  test_window_snapshot();
+  test_replug_midway();
   test_move();
   test_create();
   test_destroy();

@@ -10,7 +10,7 @@ usage() {
 ui snap [--bar] [name]   screenshot of the guest screen; prints the host PNG path. --bar keeps the top strip
                          (the bar and the popups under it), which stays legible when the image is scaled down
 ui key CHORD             e.g. key alt+1 (goes through the guest's skhd)
-ui click X Y | rclick X Y | move X Y
+ui click X Y | rclick X Y | move X Y | drag X1 Y1 X2 Y2
                          screen points, top-left origin, as in the snap. A pointer left at the top edge
                          reveals the menu bar, as on the host: move away before a snap
 ui bar-click ITEM        click the middle of a bar item, e.g. bar-click space.3
@@ -43,7 +43,7 @@ case ${1:-} in
     mv "$SHARE/$name.png" "$STATE/shots/$name.png"
     echo "$STATE/shots/$name.png"
     ;;
-  key | click | rclick | move) guest_exec 10 <<<"$env guestinput $(q "$@")" ;;
+  key | click | rclick | move | drag) guest_exec 10 <<<"$env guestinput $(q "$@")" ;;
   bar-click)
     [[ -n "${2:-}" ]] || usage
     at="$(guest_exec 30 <<<"$env sketchybar --query $(q "$2")" | python3 -I -c '

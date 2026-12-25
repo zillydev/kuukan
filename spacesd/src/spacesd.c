@@ -139,6 +139,7 @@ static void sweep_timer_start(void) {
   dispatch_source_set_timer(t, DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
   dispatch_source_set_event_handler(t, ^{
     rebuild_windows();
+    snapshot_mirror_windows();
     ccm_poll();
     names_retry_save();
     refresh_badges();
@@ -181,6 +182,7 @@ int main(int argc, char** argv) {
   sls_init();
   rebuild_spaces();
   names_load_or_migrate();
+  mirrors_forget_named();
   config_reload();
   full_resync("startup");
   mirror_init_displays(g_ndisplays);

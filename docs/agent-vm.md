@@ -9,7 +9,7 @@ No window (except in `make dev-guided`, which refuses agent shells) and no VNC; 
 - **Lifecycle (`scripts/agent-app.sh`):** `start [--wait S] [--keep] [--window] | sync | restart | stop [--keep] | status | logs [svc] [n] | paths | clean`. `sync` re-stages configs/binaries and restarts all 4 services in ~3 s (the fast edit loop). `status` also lists every running VM with checkout path and idle time.
 - **Driving & inspecting (`scripts/ui`):**
   - `snap [--bar] [name]` — prints the host PNG path (`--bar` crops to the bar + popups under it so text stays legible).
-  - `key CHORD` (e.g. `key alt+1`), `click X Y`, `rclick X Y`, `move X Y`, `bar-click ITEM`.
+  - `key CHORD` (e.g. `key alt+1`), `click X Y`, `rclick X Y`, `move X Y`, `drag X1 Y1 X2 Y2`, `bar-click ITEM`.
   - `bar --query ITEM`, `yabai query --spaces`, `spacesd status`, `run CMD`, `logs [svc] [n]`, `dialog` (names a macOS system dialog that is up; `scripts/prove` fails a proof that ends with one).
   - `until [--timeout S] CMD` — polls inside the guest in one mailbox round trip; proofs must use `until`, never `sleep` (`checks.toml` enforces this).
 - **Second display:** `scripts/ui run 'nohup virtualdisplay 3440 1440 >/tmp/virtualdisplay.log 2>&1 &'` attaches a virtual one (`tools/virtualdisplay.m`, staged in the guest's `PATH`, refuses to run outside a VM); `scripts/ui run 'pkill -x virtualdisplay'` unplugs it. The primary display is 1512x982 while it is attached, whatever its size alone.
