@@ -16,12 +16,14 @@ scripts/ui until 'test "$(yabai -m query --spaces --space | jq .index)" = 2' >/d
 
 # Open 5 TextEdit document windows (without osascript Automation prompts) and place one on each general space 2..6.
 scripts/ui run 'killall TextEdit >/dev/null 2>&1 || true; for n in 1 2 3 4 5; do printf "space %s\n" "$n" >"/tmp/ccm-badge-$n.txt"; done; open -a TextEdit /tmp/ccm-badge-1.txt /tmp/ccm-badge-2.txt /tmp/ccm-badge-3.txt /tmp/ccm-badge-4.txt /tmp/ccm-badge-5.txt'
-scripts/ui until --timeout 30 'yabai -m query --windows | jq -e "[.[] | select(.app == \"TextEdit\")] | length >= 5"' >/dev/null
+# By app: yabai can go on reporting an empty title for one of several windows opened at once.
+scripts/ui until --timeout 60 'yabai -m query --windows | jq -e "[.[] | select(.app == \"TextEdit\")] | length == 5"' >/dev/null \
+  || { echo "TextEdit did not open 5 windows: $(scripts/ui run 'yabai -m query --windows | jq -c "[.[] | {id, app, title, role, space, \"is-visible\"}]"')"; exit 1; }
 
 WIDS=()
 while IFS= read -r wid; do
   [[ -n "$wid" ]] && WIDS+=("$wid")
-done < <(scripts/ui run 'yabai -m query --windows | jq -r "[.[] | select(.app == \"TextEdit\") | .id][:5][]"')
+done < <(scripts/ui run 'yabai -m query --windows | jq -r ".[] | select(.app == \"TextEdit\") | .id"')
 (( ${#WIDS[@]} == 5 )) || { echo "expected 5 TextEdit windows, got ${#WIDS[@]}"; exit 1; }
 
 for idx in 0 1 2 3 4; do
@@ -95,3 +97,14 @@ mv ~/.config/claude-code-manager/session-status.json.tmp ~/.config/claude-code-m
 scripts/ui until 'sketchybar --query space.3 | jq -e ".icon.color == \"0xffcdd6f4\" and (.icon.value | contains(\"󰚩\") | not)"' >/dev/null \
   || { echo "space.3 stuck after atomic rename burst: $(scripts/ui bar --query space.3)"; exit 1; }
 echo "ok space.3 cleared after rapid atomic rename burst"
+
+# A changed session_status_file takes over on repaint, which make apply runs, and its later writes reach the bar.
+scripts/ui run "printf '{\"sessions\":{\"s\":{\"state\":\"unread\",\"window\":%s}}}' \"${WIDS[1]}\" >/tmp/ccm-badge-status.txt
+echo '{\"session_status_file\": \"/tmp/ccm-badge-status.txt\"}' >~/.config/kuukan/config.json"
+scripts/ui spacesd repaint >/dev/null
+scripts/ui until 'sketchybar --query space.3 | jq -e ".icon.value | contains(\"󰚩\")"' >/dev/null \
+  || { echo "space.3 does not show the new status file: $(scripts/ui bar --query space.3)"; exit 1; }
+scripts/ui run 'echo "{}" >/tmp/ccm-badge-status.txt'
+scripts/ui until 'sketchybar --query space.3 | jq -e ".icon.value | contains(\"󰚩\") | not"' >/dev/null \
+  || { echo "space.3 missed a write to the new status file: $(scripts/ui bar --query space.3)"; exit 1; }
+echo "ok session_status_file changes on repaint"

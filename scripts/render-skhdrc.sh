@@ -17,11 +17,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-USER_CFG="${KUUKAN_CONFIG:-$HOME/.config/kuukan/config.json}"
-if [[ -z "$use_default" && -f "$USER_CFG" ]]; then
-  CFG="$(jq -s '.[0] * .[1]' "$DEFAULT_CFG" "$USER_CFG")"
-else
+if [[ -n "$use_default" ]]; then
   CFG="$(cat "$DEFAULT_CFG")"
+else
+  MERGED_CFG="$SCRIPT_DIR/../spacesd/scripts/merged-config.sh"
+  [[ -x "$MERGED_CFG" ]] || MERGED_CFG="$HOME/.config/kuukan/spacesd/scripts/merged-config.sh"
+  CFG="$("$MERGED_CFG")"
 fi
 
 # shellcheck disable=SC2088 # emitted literally into skhdrc for skhd to expand at runtime
@@ -82,7 +83,7 @@ render() {
     local i key
     for i in 1 2 3 4 5 6 7 8 9 10; do
       key=$((i % 10))
-      printf '%s - %d : %s -m focus %d\n' "$focus_mod" "$key" "$SPACESD" "$((i + 1))"
+      printf '%s - %d : %s -m focus w%d\n' "$focus_mod" "$key" "$SPACESD" "$i"
     done
     printf '\n'
   fi
@@ -92,26 +93,29 @@ render() {
     local i key
     for i in 1 2 3 4 5 6 7 8 9 10; do
       key=$((i % 10))
-      printf '%s - %d : %s -m send %d\n' "$send_mod" "$key" "$SPACESD" "$((i + 1))"
+      printf '%s - %d : %s -m send w%d\n' "$send_mod" "$key" "$SPACESD" "$i"
     done
     printf '\n'
   fi
 
   printf '# ===== Windows & spaces =====\n'
-  [[ -n "$maximize" ]] && printf '%s : ~/.config/yabai/maximize.sh\n' "$maximize"
+  [[ -n "$maximize" ]] && printf '%s : %s -m maximize\n' "$maximize" "$SPACESD"
   [[ -n "$theater" ]] && printf '%s : %s -m theater\n' "$theater" "$SPACESD"
-  [[ -n "$send_pinned" ]] && printf '%s : app=$(yabai -m query --windows --window | jq -r '\''.app'\''); yabai -m window --space 1; yabai -m space --focus 1; open -a "$app"\n' "$send_pinned"
+  [[ -n "$send_pinned" ]] && printf '%s : %s -m send 1 || %s -m focus 1\n' "$send_pinned" "$SPACESD" "$SPACESD"
   [[ -n "$move_left" ]] && printf '%s : %s -m move left\n' "$move_left" "$SPACESD"
   [[ -n "$move_right" ]] && printf '%s : %s -m move right\n' "$move_right" "$SPACESD"
   [[ -n "$create_sp" ]] && printf '%s : %s/create_prompt.sh\n' "$create_sp" "$PROMPTS"
   [[ -n "$rename_sp" ]] && printf '%s : %s/rename_prompt.sh\n' "$rename_sp" "$PROMPTS"
   [[ -n "$destroy_sp" ]] && printf '%s : %s -m destroy\n' "$destroy_sp" "$SPACESD"
   [[ -n "$restart_yabai" ]] && printf '%s : yabai --restart-service\n' "$restart_yabai"
+  # Under set -e the false test of an emptied last hotkey would end the script here.
+  return 0
 }
 
 if [[ -n "$out_file" ]]; then
   mkdir -p "$(dirname "$out_file")"
   tmp="${out_file}.tmp.$$"
+  trap 'rm -f "$tmp"' EXIT
   render >"$tmp"
   mv -f "$tmp" "$out_file"
 else

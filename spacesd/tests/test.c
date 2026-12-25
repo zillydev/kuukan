@@ -1,17 +1,24 @@
 // Unit tests for spacesd's pure modules: framing, JSON parsing, bar buffer, model, ccm, papp, colours, proc.
 #include <assert.h>
 #include <dispatch/dispatch.h>
+#include <errno.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #include <libproc.h>
 #include "../src/bar.h"
 #include "../src/ccm.h"
 #include "../src/colors.h"
 #include "../src/config.h"
+#include "../src/file.h"
 #include "../src/model.h"
 #include "../src/papp.h"
 #include "../src/proc.h"
@@ -43,6 +50,51 @@ static void test_yabai_frame(void) {
   assert(total == 4 + 17);
   assert(memcmp(buf + 4, "space\0--focus\0007\0\0", 17) == 0);
   assert(yabai_frame(buf, 10, 3, argv) == -1);
+
+  char* got[4];
+  assert(yabai_unframe(buf + 4, len, got, 4) == 3);
+  assert(strcmp(got[0], "space") == 0 && strcmp(got[1], "--focus") == 0 && strcmp(got[2], "7") == 0);
+  assert(yabai_unframe(buf + 4, len, got, 2) == 2);
+
+  // `rename ""` clears a name, so an empty argument must arrive as one.
+  const char* clear[] = {"rename", ""};
+  total = yabai_frame(buf, sizeof(buf), 2, clear);
+  assert(yabai_unframe(buf + 4, total - 4, got, 4) == 2);
+  assert(strcmp(got[0], "rename") == 0 && got[1][0] == '\0');
+  total = yabai_frame(buf, sizeof(buf), 0, clear);
+  assert(yabai_unframe(buf + 4, total - 4, got, 4) == 0);
+}
+
+static double elapsed_query(bool* ok) {
+  char out[64];
+  const char* argv[] = {"query", "--spaces"};
+  uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  *ok = yabai_query(out, sizeof(out), 2, argv);
+  return (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / NSEC_PER_SEC;
+}
+
+// A yabai that accepts and never answers costs one timeout, and the calls after it cost nothing.
+static void test_yabai_hang(void) {
+  char user[32], *old = getenv("USER");
+  char* saved = old ? strdup(old) : NULL;
+  snprintf(user, sizeof(user), "spacesd-test-%d", (int)getpid());
+  setenv("USER", user, 1);
+  struct sockaddr_un addr = {.sun_family = AF_UNIX};
+  snprintf(addr.sun_path, sizeof(addr.sun_path), "/tmp/yabai_%s.socket", user);
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  assert(fd >= 0 && bind(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0 && listen(fd, 4) == 0);
+
+  bool ok = true;
+  double first = elapsed_query(&ok);
+  assert(!ok && first > 1.0 && first < 10.0);
+  ok = true;
+  double second = elapsed_query(&ok);
+  assert(!ok && second < 0.5);
+
+  close(fd);
+  unlink(addr.sun_path);
+  if (saved) setenv("USER", saved, 1);
+  free(saved);
 }
 
 static void test_yabai_json(void) {
@@ -60,6 +112,7 @@ static void test_yabai_json(void) {
   assert(yabai_parse_space_uuid(sp, strlen(sp), tiny, sizeof(tiny)));
   assert(strcmp(tiny, "REAL") == 0);
   assert(!yabai_parse_space_uuid("{\"index\":2}", 11, uuid, sizeof(uuid)));
+  assert(yabai_parse_space_uuid("{\"uuid\":\"\"}", 11, uuid, sizeof(uuid)) && uuid[0] == '\0');
 
   // Window title containing fake JSON keys must not shadow real id/space/pid fields.
   const char* win = "{\"title\":\"debug \\\"id\\\":999 \\\"space\\\":1\","
@@ -89,7 +142,10 @@ static void test_yabai_json(void) {
 
   const char* tiled_win = "{\"id\":99,\"space\":4,\"display\":2,\"pid\":123,"
                           "\"frame\":{\"x\":1520.5,\"y\":40.0,\"w\":800.0,\"h\":600.0},"
-                          "\"is-floating\":false,\"is-native-fullscreen\":true}";
+                          "\"split-child\":\"second_child\",\"is-floating\":false,\"is-native-fullscreen\":true}";
+  assert(yabai_parse_window_detail(tiled_win, strlen(tiled_win), &wi) && wi.is_tiled);
+  const char* loose_win = "{\"id\":7,\"split-child\":\"none\",\"is-floating\":false}";
+  assert(yabai_parse_window_detail(loose_win, strlen(loose_win), &wi) && !wi.is_tiled);
   assert(yabai_parse_window_detail(tiled_win, strlen(tiled_win), &wi));
   assert(wi.wid == 99 && wi.space == 4 && wi.display == 2 && wi.pid == 123);
   assert(wi.has_frame && wi.x == 1520.5 && wi.w == 800.0 && !wi.is_floating && wi.is_native_fullscreen);
@@ -132,6 +188,30 @@ static void test_bar_builder(void) {
   bar_msg_begin();
 }
 
+static void test_names(void) {
+  struct name_entry tbl[MAX_NAMES];
+  int n = 0;
+  struct sp sp[3] = {{.uuid = "live-1"}, {.uuid = "live-2"}, {.uuid = "live-3"}};
+
+  assert(names_put(tbl, &n, "live-1", "one", sp, 3) && n == 1);
+  assert(names_put(tbl, &n, "live-1", "uno", sp, 3) && n == 1 && strcmp(tbl[0].name, "uno") == 0);
+  assert(!names_put(tbl, &n, "live-2", "", sp, 3) && n == 1);
+  for (int i = 0; n < MAX_NAMES; i++) {
+    char uuid[40];
+    snprintf(uuid, sizeof(uuid), "gone-%d", i);
+    assert(names_put(tbl, &n, uuid, "old", sp, 3));
+  }
+
+  // Full: a new name takes the place of the oldest unlisted space, never of a listed one.
+  assert(names_put(tbl, &n, "live-2", "two", sp, 3) && n == MAX_NAMES);
+  assert(strcmp(tbl[0].uuid, "live-1") == 0 && strcmp(tbl[1].uuid, "gone-1") == 0);
+  assert(strcmp(tbl[MAX_NAMES - 1].uuid, "live-2") == 0 && strcmp(tbl[MAX_NAMES - 1].name, "two") == 0);
+  assert(names_put(tbl, &n, "live-2", "dos", sp, 3) && n == MAX_NAMES && strcmp(tbl[1].uuid, "gone-1") == 0);
+
+  assert(names_put(tbl, &n, "live-1", NULL, sp, 3) && n == MAX_NAMES - 1);
+  assert(strcmp(tbl[0].uuid, "gone-1") == 0);
+}
+
 static void test_model(void) {
   char buf[10];
   buf[0] = '\0';
@@ -160,9 +240,43 @@ static void test_model(void) {
   assert(sp[2].pair == 4 && sp[4].pair == 2);
   assert(sp[5].pair == -1);
 
-  char snap[2][40] = {"u1", "u2"};
-  assert(find_new_space_in(sp, 3, snap, 2) == 2);
-  assert(find_new_space_in(sp, 2, snap, 2) == -1);
+  // alt+3 with two workspaces must not reach display 2, whose spaces come next in Mission Control.
+  assert(workspace_index(sp, 6, 1) == 1 && workspace_index(sp, 6, 2) == 2);
+  assert(workspace_index(sp, 6, 3) == -1 && workspace_index(sp, 6, 0) == -1);
+
+  struct sid_set seen = {{1, 2}, 2};
+  assert(find_new_space_in(sp, 3, &seen) == 2);
+  assert(find_new_space_in(sp, 2, &seen) == -1);
+  assert(find_new_space_in(sp, 4, &seen) == -1); // two new ones: unclear which
+  sp[3].fullscreen = true;
+  assert(find_new_space_in(sp, 4, &seen) == 2);
+  sp[3].fullscreen = false;
+  sp[2].unsure = true;
+  assert(find_new_space_in(sp, 3, &seen) == -1 && !spaces_sound(sp, 6));
+  sp[2].unsure = false;
+  assert(spaces_sound(sp, 6));
+
+  // The pair file: an empty UUID keeps its place, and a malformed line does not shift the ones after it.
+  char pbuf[256] = "";
+  size_t poff = 0;
+  pairs_append(pbuf, sizeof(pbuf), &poff, "u4", "");
+  pairs_append(pbuf, sizeof(pbuf), &poff, "u5", "u3");
+  assert(strcmp(pbuf, "u4 first\nu5 u3\n") == 0);
+  struct space_pair pairs[4];
+  assert(pairs_parse(pbuf, pairs, 4) == 2 && strcmp(pairs[0].primary, "") == 0 && strcmp(pairs[1].mirror, "u5") == 0);
+  assert(pairs_parse("u4 \nu5 u3\na b c\n\nu6 -", pairs, 4) == 2 && strcmp(pairs[0].mirror, "u5") == 0
+         && strcmp(pairs[1].primary, "-") == 0);
+
+  // u6 is surplus, but only a record whose workspace is gone makes it an orphan.
+  assert(orphan_mirror(sp, 6, pairs, 2) == -1);
+  assert(pairs_parse("u4 u2\nu5 u3\nu6 gone\n", pairs, 4) == 3);
+  assert(orphan_mirror(sp, 6, pairs, 3) == 5 && !pairs_swapped(sp, 6, pairs, 3));
+  assert(orphan_mirror(sp, 5, pairs, 3) == -1);
+  int from = 0, to = 0;
+  assert(!misplaced_mirror(sp, 6, pairs, 3, &from, &to));
+  assert(pairs_parse("u5 u2\nu4 u3\n", pairs, 4) == 2);
+  assert(misplaced_mirror(sp, 6, pairs, 2, &from, &to) && from == 3 && to == 4);
+  assert(pairs_parse("u2 u5\n", pairs, 4) == 1 && pairs_swapped(sp, 6, pairs, 1));
 
   assert(pick_destroy_neighbor(sp, 6, 2) == 1); // prefers left
   assert(pick_destroy_neighbor(sp, 6, 1) == 2); // falls back to right
@@ -179,13 +293,13 @@ static void test_model(void) {
     {.sid = 7, .uuid = "m3", .display = 2, .mc = 7},
   };
   pair_spaces(d2sp, 7, 2);
-  struct destroy_plan dp = plan_destroy(d2sp, 7, 2); // mc=3 (g2) -> left g1, mirror m2 -> m1
+  struct destroy_plan dp = plan_destroy(d2sp, 7, 2, d2sp[2].pair); // mc=3 (g2) -> left g1, mirror m2 -> m1
   assert(dp.allowed && dp.d1_target == 1 && dp.mirror == 5 && dp.mirror_target == 4);
 
-  dp = plan_destroy(d2sp, 7, 1); // mc=2 (g1) -> right g2, mirror m1 -> m2
+  dp = plan_destroy(d2sp, 7, 1, d2sp[1].pair); // mc=2 (g1) -> right g2, mirror m1 -> m2
   assert(dp.allowed && dp.d1_target == 2 && dp.mirror == 4 && dp.mirror_target == 5);
 
-  dp = plan_destroy(d2sp, 7, 0); // pinned refused
+  dp = plan_destroy(d2sp, 7, 0, d2sp[0].pair); // pinned refused
   assert(!dp.allowed);
 
   // Dual display with only 1 general space: D1 falls back to pinned, D2's last space is not destroyed.
@@ -195,7 +309,7 @@ static void test_model(void) {
     {.sid = 3, .uuid = "m1", .display = 2, .mc = 3},
   };
   pair_spaces(d2one, 3, 2);
-  dp = plan_destroy(d2one, 3, 1);
+  dp = plan_destroy(d2one, 3, 1, d2one[1].pair);
   assert(dp.allowed && dp.d1_target == 0 && dp.mirror == -1 && dp.mirror_target == -1);
 
   // Single display with only 1 general space: falls back to pinned.
@@ -204,7 +318,7 @@ static void test_model(void) {
     {.sid = 2, .uuid = "g1", .display = 1, .mc = 2},
   };
   pair_spaces(d1one, 2, 1);
-  dp = plan_destroy(d1one, 2, 1);
+  dp = plan_destroy(d1one, 2, 1, d1one[1].pair);
   assert(dp.allowed && dp.d1_target == 0 && dp.mirror == -1 && dp.mirror_target == -1);
 
   // Already-desynced unpaired primary (D1 has 3 generals, D2 has 2): destroying mc=4 leaves D2 alone.
@@ -217,8 +331,29 @@ static void test_model(void) {
     {.sid = 6, .uuid = "m2", .display = 2, .mc = 6},
   };
   pair_spaces(desync, 6, 2);
-  dp = plan_destroy(desync, 6, 3);
+  dp = plan_destroy(desync, 6, 3, desync[3].pair);
   assert(dp.allowed && dp.d1_target == 2 && dp.mirror == -1 && dp.mirror_target == -1);
+
+  // A fullscreen space on each display: listed and indexed, but not numbered, paired, or a destroy target.
+  struct sp fs[8] = {
+    {.sid = 1, .uuid = "p1", .display = 1, .mc = 1},
+    {.sid = 2, .uuid = "g1", .display = 1, .mc = 2},
+    {.sid = 3, .uuid = "f1", .display = 1, .mc = 3, .fullscreen = true},
+    {.sid = 4, .uuid = "g2", .display = 1, .mc = 4},
+    {.sid = 5, .uuid = "m1", .display = 2, .mc = 5},
+    {.sid = 6, .uuid = "f2", .display = 2, .mc = 6, .fullscreen = true},
+    {.sid = 7, .uuid = "m2", .display = 2, .mc = 7},
+    {.sid = 8, .uuid = "f3", .display = 2, .mc = 8, .fullscreen = true},
+  };
+  pair_spaces(fs, 8, 2);
+  assert(fs[1].num == 1 && fs[2].num == 0 && fs[3].num == 2 && fs[4].num == 0);
+  assert(fs[1].pair == 4 && fs[3].pair == 6);
+  assert(fs[2].pair == -1 && fs[5].pair == -1 && fs[7].pair == -1);
+  assert(workspace_index(fs, 8, 2) == 3 && workspace_index(fs, 8, 3) == -1);
+  assert(last_space_on(fs, 8, 1) == 3 && last_space_on(fs, 8, 2) == 6);
+  dp = plan_destroy(fs, 8, 3, fs[3].pair);
+  assert(dp.allowed && dp.d1_target == 1 && dp.mirror == 6 && dp.mirror_target == 4);
+  assert(!plan_destroy(fs, 8, 2, fs[2].pair).allowed);
 
   // CLI argument parsing: reject stray positional args so they never start a duplicate daemon.
   bool shadow = true;
@@ -239,7 +374,7 @@ static void test_model(void) {
 
   // Theater geometry: usable area below bar and aspect-ratio-clamped centering.
   struct rect disp = {0.0, 0.0, 1512.0, 982.0};
-  struct rect u = theater_usable_rect(disp, 39);
+  struct rect u = display_usable_rect(disp, 39);
   assert(u.x == 0.0 && u.y == 39.0 && u.w == 1512.0 && u.h == 943.0);
 
   struct rect c16_9 = theater_center_rect(disp, 39, 1512.0, 850.0);
@@ -254,6 +389,25 @@ static void test_model(void) {
 
   struct rect over = theater_center_rect(disp, 39, 2000.0, 1200.0);
   assert(over.x == 0.0 && over.y == 39.0);
+
+  // A window sent to another display: moved inside the usable area, shrunk only where it is larger.
+  struct rect big = fit_rect(u, (struct rect){0.0, -59.0, 1920.0, 1041.0});
+  assert(big.x == 0.0 && big.y == 39.0 && big.w == 1512.0 && big.h == 943.0);
+  struct rect wide = fit_rect(u, (struct rect){-20.0, 300.0, 1800.0, 400.0});
+  assert(wide.x == 0.0 && wide.y == 300.0 && wide.w == 1512.0 && wide.h == 400.0);
+  struct rect past = fit_rect(u, (struct rect){1200.0, 700.0, 600.0, 500.0});
+  assert(past.x == 912.0 && past.y == 482.0 && past.w == 600.0 && past.h == 500.0);
+  struct rect fits = fit_rect(u, (struct rect){100.0, 60.0, 800.0, 600.0});
+  assert(fits.x == 100.0 && fits.y == 60.0 && fits.w == 800.0 && fits.h == 600.0);
+  struct rect left = fit_rect((struct rect){-1920.0, 39.0, 1920.0, 1041.0}, (struct rect){-2000.0, 0.0, 500.0, 500.0});
+  assert(left.x == -1920.0 && left.y == 39.0 && left.w == 500.0 && left.h == 500.0);
+
+  struct rect hang = rect_onto_display(disp, 39, (struct rect){1400.0, 0.0, 800.0, 600.0});
+  assert(hang.x == 1400.0 && hang.y == 0.0 && hang.w == 800.0 && hang.h == 600.0);
+  struct rect other = rect_onto_display(disp, 39, (struct rect){4112.0, 300.0, 800.0, 600.0});
+  assert(other.x == 712.0 && other.y == 300.0 && other.w == 800.0 && other.h == 600.0);
+  struct rect above = rect_onto_display(disp, 39, (struct rect){0.0, -1080.0, 1920.0, 1041.0});
+  assert(above.x == 0.0 && above.y == 39.0 && above.w == 1512.0 && above.h == 943.0);
 
   // Theater table add/find/remove and per-display bar plan.
   struct theater_entry tbl[4];
@@ -279,6 +433,11 @@ static void test_model(void) {
   sp[2].visible = true; // d1 switched to u3 (not in theater)
   assert(theater_bar_plan(sp, 6, 2, tbl, ntbl, csv, sizeof(csv)) == THEATER_BAR_ALL_NORMAL);
   assert(strcmp(csv, "all") == 0);
+
+  // macOS gives the first space it made an empty UUID.
+  assert(theater_find(tbl, ntbl, "") < 0);
+  assert(theater_add(tbl, &ntbl, 4, "") != NULL && theater_find(tbl, ntbl, "") == 1);
+  assert(theater_remove(tbl, &ntbl, "", NULL) && ntbl == 1);
 }
 
 static void test_ccm(void) {
@@ -411,6 +570,22 @@ static void test_config(void) {
   assert(cfg.npapps == 0);
   assert(cfg.ccm_path[0] == '\0');
   assert(!config_apply_file(&cfg, "/nonexistent", "/Users/test"));
+
+  // What scripts/merged-config.sh refuses or leaves out for the bar and yabai is left out here too.
+  const struct { const char* text; bool ok; int height; } files[] = {
+    {"{\"bar\": {\"height\": 50}, \"hotkeys\": false, \"widgets\": {\"clock\": false}}", true, 50},
+    {"{\"bar\": {\"height\": \"60\"}}", true, 39}, {"{\"bar\": {\"height\": 39.5}}", true, 39}, {"{\"bar\": {\"height\": 500}}", true, 39},
+    {"{\"bar\": {\"height\": 50,}}", false, 39}, {"{\"bar\": {\"height\": 50}", false, 39}, {"{\"bar\" {\"height\": 50}}", false, 39},
+    {"{\"bar\": {\"height\": 50}} {}", false, 39}, {"[\"bar\"]", false, 39}, {"", false, 39}, {"{\"bar\": {\"height\": 5x}}", false, 39},
+    {" { \"a\" : [ 1 , -2.5e3 , \"\\\"\\u00e9\" , [ ] , { } , null ] , \"bar\" : { \"height\" : 50 } } \n", true, 50},
+  };
+  for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+    f = fopen(tmpl, "w");
+    assert(f != NULL && fputs(files[i].text, f) >= 0 && fclose(f) == 0);
+    config_init_defaults(&cfg, "/Users/test");
+    assert(config_apply_file(&cfg, tmpl, "/Users/test") == files[i].ok);
+    assert(cfg.bar_height == files[i].height);
+  }
   unlink(tmpl);
 
   // Contract check: real repo config.default.json must match config_init_defaults().
@@ -642,8 +817,50 @@ static void test_proc(void) {
   assert(proc_pid_for_executable("") == 0);
 }
 
+static void assert_file_is(const char* path, const char* want) {
+  size_t len = 0;
+  char* got = read_fixture(path, &len);
+  assert(strcmp(got, want) == 0);
+  free(got);
+}
+
+static void test_file_replace(void) {
+  char dir[] = "/tmp/spacesd-file-test-XXXXXX";
+  assert(mkdtemp(dir) != NULL);
+  char path[64], tmp[72], missing[72];
+  snprintf(path, sizeof(path), "%s/names", dir);
+  snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+  snprintf(missing, sizeof(missing), "%s/none/names", dir);
+
+  assert(file_replace(path, "U1=ccm\n"));
+  assert(file_replace(path, "U1=ccm\nU2=spike\n"));
+  assert_file_is(path, "U1=ccm\nU2=spike\n");
+  assert(!file_replace(missing, "x\n") && errno == ENOENT);
+
+  // A zero file-size limit fails the writes the way a full disk does.
+  struct rlimit old, none;
+  assert(getrlimit(RLIMIT_FSIZE, &old) == 0);
+  none = old;
+  none.rlim_cur = 0;
+  void (*old_xfsz)(int) = signal(SIGXFSZ, SIG_IGN);
+  assert(setrlimit(RLIMIT_FSIZE, &none) == 0);
+  bool ok = file_replace(path, "U3=third\n");
+  int err = errno;
+  assert(setrlimit(RLIMIT_FSIZE, &old) == 0);
+  signal(SIGXFSZ, old_xfsz);
+  assert(!ok && err == EFBIG);
+  assert_file_is(path, "U1=ccm\nU2=spike\n");
+  assert(access(tmp, F_OK) != 0);
+
+  unlink(path);
+  rmdir(dir);
+}
+
 int main(void) {
+  test_file_replace();
+  test_names();
   test_yabai_frame();
+  test_yabai_hang();
   test_yabai_json();
   test_bar_builder();
   test_model();

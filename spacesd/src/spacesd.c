@@ -3,6 +3,7 @@
 #include "autofocus.h"
 #include "ccm.h"
 #include "mirror.h"
+#include "reload.h"
 #include "render.h"
 #include "skylight.h"
 #include "state.h"
@@ -34,6 +35,8 @@ void spacesd_after_ms(int ms, void (^block)(void)) {
   }
 }
 
+#define MAX_REQUEST 4096
+
 static void serve_client(int fd) {
   struct timeval tv = {.tv_sec = 0, .tv_usec = 500000};
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -41,23 +44,18 @@ static void serve_client(int fd) {
 
   int len = 0;
   if (recv(fd, &len, sizeof(int), MSG_WAITALL) != sizeof(int)
-      || len <= 0 || len > 4096) {
+      || len <= 0 || len > MAX_REQUEST) {
     close(fd);
     return;
   }
-  char buf[4100];
+  char buf[MAX_REQUEST + 1];
   if (recv(fd, buf, (size_t)len, MSG_WAITALL) != len) {
     close(fd);
     return;
   }
   buf[len] = '\0';
   char* argv[16];
-  int argc = 0;
-  char* p = buf;
-  while (p < buf + len && *p && argc < 16) {
-    argv[argc++] = p;
-    p += strlen(p) + 1;
-  }
+  int argc = yabai_unframe(buf, len, argv, 16);
   static char reply[8192];
   handle_command(argc, argv, reply, sizeof(reply));
   send(fd, reply, strlen(reply), 0);
@@ -102,7 +100,7 @@ static void control_server_start(void) {
 }
 
 static int client_main(int argc, char** argv) {
-  char buf[4200];
+  char buf[sizeof(int) + MAX_REQUEST];
   int total = yabai_frame(buf, sizeof(buf), argc, (const char**)argv);
   if (total < 0) { fprintf(stderr, "message too long\n"); return 1; }
   int fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -115,38 +113,25 @@ static int client_main(int argc, char** argv) {
     close(fd);
     return 1;
   }
+  // Longer than any command takes; without it a stuck daemon hangs hotkeys and scripts/live.sh with it.
+  struct timeval tv = {.tv_sec = 30};
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   send(fd, buf, (size_t)total, 0);
   shutdown(fd, SHUT_WR);
   char rsp[8192];
   int n = 0;
-  ssize_t r;
+  ssize_t r = 0;
   while (n < (int)sizeof(rsp) - 1 && (r = recv(fd, rsp + n, sizeof(rsp) - 1 - (size_t)n, 0)) > 0)
     n += (int)r;
   close(fd);
+  if (r < 0 || n == 0) { fprintf(stderr, "spacesd does not answer (%s)\n", g_sock_path); return 1; }
   rsp[n] = '\0';
-  if (n) printf("%s\n", rsp);
+  printf("%s\n", rsp);
   return strncmp(rsp, "err", 3) == 0 ? 1 : 0;
 }
 
 static void on_space_event(void) { logln("event: space"); schedule_sync(); }
 static void on_wake(void) { full_resync("wake"); }
-static bool ccm_has_unknown_window(void) {
-  for (int c = 0; c < g_nccm; c++) {
-    bool found = false;
-    for (int w = 0; w < g_nwin; w++) {
-      if (g_win[w].wid == g_ccm[c].wid) { found = true; break; }
-    }
-    if (!found) return true;
-  }
-  return false;
-}
-
-static void on_ccm_changed(void) {
-  g_nccm = ccm_load(g_ccm_path, g_ccm, MAX_CCM);
-  if (ccm_has_unknown_window()) rebuild_windows();
-  logln("ccm: reload n=%d", g_nccm);
-  render(false);
-}
 
 static void sweep_timer_start(void) {
   dispatch_source_t t = dispatch_source_create(
@@ -155,6 +140,7 @@ static void sweep_timer_start(void) {
   dispatch_source_set_event_handler(t, ^{
     rebuild_windows();
     ccm_poll();
+    names_retry_save();
     refresh_badges();
     autofocus_refresh_watch();
     render(false);
@@ -187,9 +173,6 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  config_load(&g_cfg, home);
-  snprintf(g_ccm_path, sizeof(g_ccm_path), "%s", g_cfg.ccm_path);
-
   signal(SIGPIPE, SIG_IGN);
   char dir[560];
   snprintf(dir, sizeof(dir), "%s/.config/spacesd", home);
@@ -198,7 +181,7 @@ int main(int argc, char** argv) {
   sls_init();
   rebuild_spaces();
   names_load_or_migrate();
-  if (g_ccm_path[0]) ccm_watch(g_ccm_path, on_ccm_changed);
+  config_reload();
   full_resync("startup");
   mirror_init_displays(g_ndisplays);
   mirrors_persist();

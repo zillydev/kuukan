@@ -94,7 +94,8 @@ void papp_timer_start(void) {
 struct item_state { bool valid; char label[128]; char bg[12]; char fg[12]; };
 static struct item_state g_last[ITEM_MAX_MC + 1];
 
-static bool g_tb_synced = true;
+// False at start: the bar may still hide the widgets for a Theater Space of the previous spacesd.
+static bool g_tb_synced = false;
 static enum theater_bar_mode g_tb_mode = THEATER_BAR_ALL_NORMAL;
 static char g_tb_csv[64] = "all";
 
@@ -197,13 +198,14 @@ void render(bool full) {
 
     struct sp* primary = (s->display == 1) ? s
                         : (s->pair >= 0 ? &g_sp[s->pair] : s);
-    int num = primary->mc - PINNED;
+    int num = primary->num > 0 ? primary->num : primary->mc - PINNED;
     const char* nm = name_for_uuid(primary->uuid);
 
     char label[128];
     label[0] = '\0';
     size_t off = 0;
-    if (nm) buf_appendf(label, sizeof(label), &off, "%d %s", num, nm);
+    if (s->fullscreen) buf_appendf(label, sizeof(label), &off, "\xf3\xb0\x8a\x93");
+    else if (nm) buf_appendf(label, sizeof(label), &off, "%d %s", num, nm);
     else    buf_appendf(label, sizeof(label), &off, "%d", num);
 
     if (nm && app_is_running(nm)) {
@@ -249,7 +251,7 @@ void render(bool full) {
   char tb_csv[64];
   enum theater_bar_mode tb_mode = theater_bar_plan(
       g_sp, g_nsp, g_ndisplays, g_theater, g_ntheater, tb_csv, sizeof(tb_csv));
-  bool tb_emit = !g_tb_synced || tb_mode != g_tb_mode || strcmp(tb_csv, g_tb_csv) != 0;
+  bool tb_emit = (!g_tb_synced && !g_shadow) || tb_mode != g_tb_mode || strcmp(tb_csv, g_tb_csv) != 0;
   if (tb_emit) emit_theater_bar_items(tb_mode, tb_csv);
 
   if (bar_msg_count() == 0) return;
@@ -262,11 +264,18 @@ void render(bool full) {
     return;
   }
   static bool down_logged = false;
+  static bool retry_pending = false;
   if (!bar_msg_flush()) {
     if (!down_logged) logln("bar: unreachable, will repaint on recovery");
     down_logged = true;
     render_reset();
-    spacesd_after_ms(1000, ^{ render(true); });
+    if (!retry_pending) {
+      retry_pending = true;
+      spacesd_after_ms(1000, ^{
+        retry_pending = false;
+        render(true);
+      });
+    }
   } else {
     if (tb_emit) {
       g_tb_synced = true;

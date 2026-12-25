@@ -4,6 +4,7 @@ PLUGINS := sketchybar/plugins
 SPACELINK := build/SpaceLink.noindex/SpaceLink.app
 SPACELINK_SRC := tools/spacelink/Routing.swift tools/spacelink/main.swift
 SWIFT_FLAGS := -warnings-as-errors
+OBJC_FLAGS := -O2 -fobjc-arc -Wall -Wextra -Werror
 SHELL_SCRIPTS := $(shell git ls-files -co --exclude-standard -- '*.sh' 'sketchybar/sketchybarrc' 'yabai/yabairc' 'scripts/ui' 'scripts/prove')
 
 .DEFAULT_GOAL := help
@@ -15,7 +16,7 @@ help:
 	  'Build & verify:' \
 	  '  make lint         repo policy checks, config/skhdrc diff, shellcheck, C & Swift syntax' \
 	  '  make test         lint, unit tests (check_test, SpaceLink, spacesd), live.sh tests' \
-	  '  make build        compile bar helpers, SpaceLink, and guestinput (incremental)' \
+	  '  make build        compile bar helpers, SpaceLink, and the VM'\''s tools (incremental)' \
 	  '  make clean        remove build/ and spacesd/bin/test (keeps bt_battery & live spacesd)' \
 	  'Agent VM (headless macOS copy):' \
 	  '  make agent        start this checkout'\''s hidden agent VM' \
@@ -43,7 +44,7 @@ clean:
 
 ## Helpers the bar runs, SpaceLink, and the VM's input tool. Built only when the source is newer, so a binary that
 ## holds a TCC grant (bt_battery: Bluetooth) is not re-signed for nothing.
-build: $(PLUGINS)/appearance $(PLUGINS)/bt_battery $(SPACELINK) build/guestinput
+build: $(PLUGINS)/appearance $(PLUGINS)/bt_battery $(SPACELINK) build/guestinput build/virtualdisplay
 
 $(PLUGINS)/appearance: $(PLUGINS)/appearance.swift
 	swiftc -O $(SWIFT_FLAGS) $< -o $@
@@ -72,6 +73,10 @@ build/guestinput: tools/guestinput.swift
 	@mkdir -p build
 	swiftc -O $(SWIFT_FLAGS) $< -o $@
 
+build/virtualdisplay: tools/virtualdisplay.m
+	@mkdir -p build
+	clang $(OBJC_FLAGS) $< -o $@ -framework Foundation -framework CoreGraphics
+
 lint:
 	@python3 -B scripts/check
 	@jq empty config.default.json
@@ -83,6 +88,7 @@ lint:
 	@swiftc -typecheck $(SWIFT_FLAGS) $(PLUGINS)/appearance.swift
 	@swiftc -typecheck $(SWIFT_FLAGS) $(PLUGINS)/bt_battery.swift
 	@swiftc -typecheck $(SWIFT_FLAGS) tools/guestinput.swift
+	@clang $(OBJC_FLAGS) -fsyntax-only tools/virtualdisplay.m
 	@swiftc -typecheck $(SWIFT_FLAGS) -target arm64-apple-macos14.0 $(SPACELINK_SRC)
 	@swiftc -typecheck $(SWIFT_FLAGS) tools/spacelink/Routing.swift tools/spacelink/test/main.swift
 	@python3 -I -c 'import pathlib, re, sys; text = pathlib.Path("FEATURES.md").read_text(); missing = [m for m in re.findall(r"scripts/proofs/[A-Za-z0-9_.-]+\.sh", text) if not pathlib.Path(m).is_file()]; sys.exit("FEATURES.md cites missing proofs: " + ", ".join(missing)) if missing else None'
@@ -90,9 +96,13 @@ lint:
 test: lint build build/spacelink-test
 	python3 -B scripts/tests/check_test.py
 	build/spacelink-test
+	scripts/tests/user_config_test.sh
 	$(MAKE) -C spacesd test
+	scripts/tests/render_skhdrc_test.sh
 	scripts/live_test.sh
+	scripts/tests/skhd_link_test.sh
 	scripts/tests/land_test.sh
+	scripts/tests/setup_codesign_test.sh
 
 ## The hidden agent copy: this checkout in its own headless VM (docs/agent-vm.md).
 agent: build
@@ -124,8 +134,9 @@ back deploy:
 ## Apply ~/.config/kuukan/config.json changes (regenerates skhdrc, installs SpaceLink when enabled, reloads services).
 apply:
 	$(REFUSE_AGENT_SHELL)
-	@$(MAKE) spacelink
 	@scripts/render-skhdrc.sh -o "$$HOME/.config/kuukan/skhdrc"
+	@scripts/check-skhd-link.sh "$$HOME/.config/kuukan/skhdrc"
+	@$(MAKE) spacelink
 	@yabai --restart-service
 	@sketchybar --reload
 	@skhd --reload

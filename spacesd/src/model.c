@@ -16,37 +16,209 @@ void buf_appendf(char* buf, size_t cap, size_t* off, const char* fmt, ...) {
 }
 
 void pair_spaces(struct sp* sp, int nsp, int ndisplays) {
-  for (int i = 0; i < nsp; i++) sp[i].pair = -1;
-  if (ndisplays < 2) return;
   int d1[MAX_SPACES], d2[MAX_SPACES], n1 = 0, n2 = 0;
   for (int i = 0; i < nsp; i++) {
-    if (sp[i].display == 1 && sp[i].mc > PINNED) d1[n1++] = i;
+    sp[i].pair = -1;
+    sp[i].num = 0;
+    if (sp[i].fullscreen) continue;
+    if (sp[i].display == 1 && sp[i].mc > PINNED) {
+      d1[n1++] = i;
+      sp[i].num = n1;
+    }
     if (sp[i].display == 2) d2[n2++] = i;
   }
+  if (ndisplays < 2) return;
   for (int i = 0; i < n1 && i < n2; i++) {
     sp[d1[i]].pair = d2[i];
     sp[d2[i]].pair = d1[i];
   }
 }
 
-int find_new_space_in(const struct sp* sp, int nsp, char snapshot[][40], int snap_n) {
+int workspace_index(const struct sp* sp, int nsp, int n) {
+  if (n < 1) return -1;
+  for (int i = 0; i < nsp; i++)
+    if (sp[i].num == n) return i;
+  return -1;
+}
+
+int last_space_on(const struct sp* sp, int nsp, int display) {
+  int last = -1;
+  for (int i = 0; i < nsp; i++)
+    if (sp[i].display == display && !sp[i].fullscreen && (last < 0 || sp[i].mc > sp[last].mc)) last = i;
+  return last;
+}
+
+static void names_remove(struct name_entry* tbl, int* n, int i) {
+  (*n)--;
+  memmove(&tbl[i], &tbl[i + 1], sizeof(tbl[0]) * (size_t)(*n - i));
+}
+
+bool names_put(struct name_entry* tbl, int* n, const char* uuid, const char* name,
+               const struct sp* sp, int nsp) {
+  bool clear = !name || !*name;
+  int at = 0;
+  while (at < *n && strcmp(tbl[at].uuid, uuid) != 0) at++;
+  if (clear) {
+    if (at == *n) return false;
+    names_remove(tbl, n, at);
+    return true;
+  }
+  if (at == MAX_NAMES) {
+    int gone = 0;
+    for (; gone < *n; gone++) {
+      bool listed = false;
+      for (int i = 0; i < nsp && !listed; i++) listed = strcmp(sp[i].uuid, tbl[gone].uuid) == 0;
+      if (!listed) break;
+    }
+    if (gone == *n) return false;
+    names_remove(tbl, n, gone);
+    at = *n;
+  }
+  if (at == *n) {
+    (*n)++;
+    snprintf(tbl[at].uuid, sizeof(tbl[at].uuid), "%s", uuid);
+  }
+  snprintf(tbl[at].name, sizeof(tbl[at].name), "%s", name);
+  return true;
+}
+
+static bool sid_set_has(const struct sid_set* set, uint64_t sid) {
+  for (int i = 0; i < set->n; i++)
+    if (set->sid[i] == sid) return true;
+  return false;
+}
+
+void sid_set_add(struct sid_set* set, const struct sp* sp, int nsp) {
+  int cap = (int)(sizeof(set->sid) / sizeof(set->sid[0]));
+  for (int i = 0; i < nsp && set->n < cap; i++)
+    if (!sid_set_has(set, sp[i].sid)) set->sid[set->n++] = sp[i].sid;
+}
+
+int find_new_space_in(const struct sp* sp, int nsp, const struct sid_set* seen) {
+  int found = -1;
   for (int i = 0; i < nsp; i++) {
-    bool known = false;
-    for (int j = 0; j < snap_n; j++) {
-      if (strcmp(sp[i].uuid, snapshot[j]) == 0) {
-        known = true;
-        break;
+    if (sp[i].fullscreen || sid_set_has(seen, sp[i].sid)) continue;
+    if (sp[i].unsure || found >= 0) return -1;
+    found = i;
+  }
+  return found;
+}
+
+bool spaces_sound(const struct sp* sp, int nsp) {
+  for (int i = 0; i < nsp; i++) {
+    if (sp[i].unsure) return false;
+    for (int j = 0; j < i; j++)
+      if (sp[j].sid == sp[i].sid || strcmp(sp[j].uuid, sp[i].uuid) == 0) return false;
+  }
+  return true;
+}
+
+bool spaces_same(const struct sp* a, int na, const struct sp* b, int nb) {
+  if (na != nb) return false;
+  for (int i = 0; i < na; i++)
+    if (a[i].sid != b[i].sid || a[i].display != b[i].display || a[i].fullscreen != b[i].fullscreen
+        || a[i].unsure != b[i].unsure || strcmp(a[i].uuid, b[i].uuid) != 0) return false;
+  return true;
+}
+
+int count_workspaces(const struct sp* sp, int nsp, int* mirrors) {
+  int d1 = 0;
+  *mirrors = 0;
+  for (int i = 0; i < nsp; i++) {
+    if (sp[i].num > 0) d1++;
+    if (sp[i].display == 2 && !sp[i].fullscreen) (*mirrors)++;
+  }
+  return d1;
+}
+
+#define FIRST_SPACE "first"
+
+static int index_of(const struct sp* sp, int nsp, const char* uuid) {
+  for (int i = 0; i < nsp; i++)
+    if (strcmp(sp[i].uuid, uuid) == 0) return i;
+  return -1;
+}
+
+int pairs_parse(const char* text, struct space_pair* out, int max) {
+  int n = 0;
+  while (*text && n < max) {
+    size_t len = strcspn(text, "\n");
+    char line[128], extra[2];
+    if (len < sizeof(line)) {
+      memcpy(line, text, len);
+      line[len] = '\0';
+      struct space_pair* p = &out[n];
+      if (sscanf(line, "%39s %39s %1s", p->mirror, p->primary, extra) == 2) {
+        if (strcmp(p->mirror, FIRST_SPACE) == 0) p->mirror[0] = '\0';
+        if (strcmp(p->primary, FIRST_SPACE) == 0) p->primary[0] = '\0';
+        n++;
       }
     }
-    if (!known) return i;
+    text += len;
+    if (*text) text++;
+  }
+  return n;
+}
+
+void pairs_append(char* buf, size_t cap, size_t* off, const char* mirror, const char* primary) {
+  buf_appendf(buf, cap, off, "%s %s\n", *mirror ? mirror : FIRST_SPACE, *primary ? primary : FIRST_SPACE);
+}
+
+bool pairs_swapped(const struct sp* sp, int nsp, const struct space_pair* pairs, int n) {
+  bool swapped = false;
+  for (int k = 0; k < n; k++) {
+    int m = index_of(sp, nsp, pairs[k].mirror), p = index_of(sp, nsp, pairs[k].primary);
+    if (m < 0 || p < 0) continue;
+    if (sp[m].display == 2 && sp[p].display == 1) return false; // the user moved single spaces
+    if (sp[m].display == 1 && sp[p].display == 2) swapped = true;
+  }
+  return swapped;
+}
+
+int orphan_mirror(const struct sp* sp, int nsp, const struct space_pair* pairs, int n) {
+  int mirrors, d1 = count_workspaces(sp, nsp, &mirrors);
+  if (mirrors <= d1 || mirrors < 2 || !spaces_sound(sp, nsp) || pairs_swapped(sp, nsp, pairs, n)) return -1;
+  for (int k = 0; k < n; k++) {
+    int m = index_of(sp, nsp, pairs[k].mirror);
+    if (m < 0 || sp[m].display != 2 || sp[m].fullscreen || strcmp(pairs[k].primary, "-") == 0) continue;
+    if (index_of(sp, nsp, pairs[k].primary) < 0) return m;
   }
   return -1;
+}
+
+int recorded_mirror(const struct sp* sp, int nsp, const struct space_pair* pairs, int n, int p) {
+  for (int k = 0; k < n; k++) {
+    int m = strcmp(pairs[k].primary, sp[p].uuid) == 0 ? index_of(sp, nsp, pairs[k].mirror) : -1;
+    if (m >= 0 && sp[m].display == 2 && !sp[m].fullscreen) return m;
+  }
+  return -1;
+}
+
+bool misplaced_mirror(const struct sp* sp, int nsp, const struct space_pair* pairs, int n, int* from, int* to) {
+  if (!spaces_sound(sp, nsp)) return false;
+  int at = -1;
+  for (int i = 0; i < nsp; i++) {
+    if (sp[i].num == 0) continue;
+    for (int k = 0; k < n; k++) {
+      if (strcmp(pairs[k].primary, sp[i].uuid) != 0) continue;
+      int m = index_of(sp, nsp, pairs[k].mirror);
+      if (m < 0 || sp[m].display != 2) continue;
+      // Workspaces are visited in order, so each recorded mirror must come after the one before it.
+      if (at >= 0 && sp[m].mc < sp[at].mc) {
+        *from = m;
+        *to = at;
+        return true;
+      }
+      at = m;
+    }
+  }
+  return false;
 }
 
 int pick_destroy_neighbor(const struct sp* sp, int nsp, int p) {
   int left = -1, right = -1;
   for (int i = 0; i < nsp; i++) {
-    if (sp[i].display != 1 || sp[i].mc <= PINNED || i == p) continue;
+    if (sp[i].num == 0 || i == p) continue;
     if (sp[i].mc < sp[p].mc) {
       if (left < 0 || sp[i].mc > sp[left].mc) left = i;
     } else if (right < 0 || sp[i].mc < sp[right].mc) {
@@ -59,7 +231,7 @@ int pick_destroy_neighbor(const struct sp* sp, int nsp, int p) {
 static int pick_display_neighbor(const struct sp* sp, int nsp, int idx) {
   int left = -1, right = -1;
   for (int i = 0; i < nsp; i++) {
-    if (sp[i].display != sp[idx].display || i == idx) continue;
+    if (sp[i].display != sp[idx].display || sp[i].fullscreen || i == idx) continue;
     if (sp[i].mc < sp[idx].mc) {
       if (left < 0 || sp[i].mc > sp[left].mc) left = i;
     } else if (right < 0 || sp[i].mc < sp[right].mc) {
@@ -69,13 +241,13 @@ static int pick_display_neighbor(const struct sp* sp, int nsp, int idx) {
   return left >= 0 ? left : right;
 }
 
-struct destroy_plan plan_destroy(const struct sp* sp, int nsp, int p) {
+struct destroy_plan plan_destroy(const struct sp* sp, int nsp, int p, int mirror) {
   struct destroy_plan plan = {false, -1, -1, -1};
-  if (p < 0 || p >= nsp || sp[p].mc <= PINNED) return plan;
+  if (p < 0 || p >= nsp || sp[p].mc <= PINNED || sp[p].fullscreen) return plan;
 
   int on_p_disp = 0;
   for (int i = 0; i < nsp; i++)
-    if (sp[i].display == sp[p].display) on_p_disp++;
+    if (sp[i].display == sp[p].display && !sp[i].fullscreen) on_p_disp++;
   if (on_p_disp < 2) return plan;
 
   plan.allowed = true;
@@ -87,11 +259,11 @@ struct destroy_plan plan_destroy(const struct sp* sp, int nsp, int p) {
     plan.d1_target = pick_display_neighbor(sp, nsp, p);
   }
 
-  if (sp[p].display == 1 && sp[p].pair >= 0 && sp[p].pair < nsp) {
-    int m = sp[p].pair;
+  if (sp[p].display == 1 && mirror >= 0 && mirror < nsp) {
+    int m = mirror;
     int on_m_disp = 0;
     for (int i = 0; i < nsp; i++)
-      if (sp[i].display == sp[m].display) on_m_disp++;
+      if (sp[i].display == sp[m].display && !sp[i].fullscreen) on_m_disp++;
     if (on_m_disp >= 2) {
       plan.mirror = m;
       if (plan.d1_target >= 0 && sp[plan.d1_target].pair >= 0
@@ -119,7 +291,7 @@ enum cli_mode parse_cli_args(int argc, char* const* argv, bool* shadow) {
   return CLI_ERR;
 }
 
-struct rect theater_usable_rect(struct rect disp, int bar_height) {
+struct rect display_usable_rect(struct rect disp, int bar_height) {
   double bh = bar_height > 0 ? (double)bar_height : 0.0;
   double h = disp.h - bh;
   if (h < 0.0) h = 0.0;
@@ -131,8 +303,24 @@ struct rect theater_usable_rect(struct rect disp, int bar_height) {
   };
 }
 
+struct rect fit_rect(struct rect area, struct rect win) {
+  struct rect r = win;
+  if (r.w > area.w) r.w = area.w;
+  if (r.h > area.h) r.h = area.h;
+  if (r.x > area.x + area.w - r.w) r.x = area.x + area.w - r.w;
+  if (r.y > area.y + area.h - r.h) r.y = area.y + area.h - r.h;
+  if (r.x < area.x) r.x = area.x;
+  if (r.y < area.y) r.y = area.y;
+  return r;
+}
+
+struct rect rect_onto_display(struct rect disp, int bar_height, struct rect win) {
+  bool off = win.x >= disp.x + disp.w || win.x + win.w <= disp.x || win.y >= disp.y + disp.h || win.y + win.h <= disp.y;
+  return off ? fit_rect(display_usable_rect(disp, bar_height), win) : win;
+}
+
 struct rect theater_center_rect(struct rect disp, int bar_height, double win_w, double win_h) {
-  struct rect u = theater_usable_rect(disp, bar_height);
+  struct rect u = display_usable_rect(disp, bar_height);
   double x = u.x + (u.w - win_w) / 2.0;
   double y = u.y + (u.h - win_h) / 2.0;
   if (x < u.x) x = u.x;
@@ -146,14 +334,12 @@ struct rect theater_center_rect(struct rect disp, int bar_height, double win_w, 
 }
 
 int theater_find(const struct theater_entry* tbl, int n, const char* uuid) {
-  if (!uuid || !*uuid) return -1;
   for (int i = 0; i < n; i++)
     if (strcmp(tbl[i].uuid, uuid) == 0) return i;
   return -1;
 }
 
 struct theater_entry* theater_add(struct theater_entry* tbl, int* n, int cap, const char* uuid) {
-  if (!uuid || !*uuid) return NULL;
   int idx = theater_find(tbl, *n, uuid);
   if (idx >= 0) return &tbl[idx];
   if (*n >= cap) return NULL;

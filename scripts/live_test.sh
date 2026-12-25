@@ -28,7 +28,7 @@ commit() { g add -A && g -c user.name=t -c user.email=t@example.com commit -q --
 
 mkdir -p "$T/repo"/{sketchybar/plugins,yabai,skhd,spacesd/src,spacesd/launchd,tools/spacelink,docs}
 git -C "$T" init -q -b main repo
-for f in sketchybar/sketchybarrc sketchybar/plugins/appearance.swift yabai/yabairc yabai/maximize.sh skhd/skhdrc \
+for f in sketchybar/sketchybarrc sketchybar/plugins/appearance.swift yabai/yabairc skhd/skhdrc \
   spacesd/src/spacesd.c tools/spacelink/main.swift docs/notes.md; do echo one >"$T/repo/$f"; done
 echo '<string>@SPACESD_BIN@</string>' >"$T/repo/spacesd/launchd/dev.zilly.spacesd.plist.in"
 echo /worktrees/ >"$T/repo/.gitignore"
@@ -102,6 +102,32 @@ if live try; then fail "try: needs a branch"; else expect "try: needs a branch" 
 g branch -q both main && g checkout -q both && echo both >"$T/repo/spacesd/src/spacesd.c" && echo both >"$T/repo/sketchybar/sketchybarrc" && commit both && g checkout -q main
 rm -f "$T/repo/.git/live-commit"
 if FAIL="make" real try both; then fail "try: a failed build stops"; else expect "try: a failed build stops" 'applying it failed' 'make -C .* back' '!kickstart' '!sketchybar --reload'; fi
+# Until one run finishes, every run applies all that differs from the last full one and from each half-applied one.
+try_steps=('make -C .*/spacesd bin/spacesd DEPLOY=1' 'launchctl kickstart' 'sketchybar --reload' '!nothing on the desktop changes')
+live try both
+expect "dry try: after a failed one, lists its steps again" 'would: make -C .*/spacesd bin/spacesd DEPLOY=1' 'would: sketchybar --reload'
+real try both
+expect "try: again after a failed one, applies all of it" "${try_steps[@]}"
+real try both
+expect "try: again after one that worked, applies nothing" 'nothing on the desktop changes'
+if FAIL="make" real back; then fail "back: a failed build stops"; else expect "back: a failed build stops" 'applying it failed'; fi
+real back
+expect "back: again after a failed one, applies all of it" "${try_steps[@]}"
+g branch -q before main && g -c user.name=t -c user.email=t@example.com merge -q --no-gpg-sign --squash both >/dev/null 2>&1 && commit "merge both"
+if FAIL="sketchybar" real deploy; then fail "deploy: a failed reload stops"; else expect "deploy: a failed reload stops" 'applying main failed'; fi
+real deploy
+expect "deploy: again after a failed one, applies all of it" "${try_steps[@]}"
+g reset -q --hard before
+# A half-applied commit git has since dropped leaves the desktop unknown, so everything is applied.
+printf '%s\n%s\n' "$(g rev-parse main)" 1111111111111111111111111111111111111111 >"$T/repo/.git/live-commit"
+real back
+expect "back: from an unknown commit, applies everything" 'make -C .*/repo build' 'make -C .*/repo spacelink' 'launchctl bootstrap' 'yabai --restart-service' 'sketchybar --reload' 'skhd --reload'
+rm -f "$T/repo/.git/live-commit"
+if FAIL="make" real deploy; then fail "deploy: a failed first one stops"; fi
+real back
+expect "back: after a failed first deploy, applies everything" 'make -C .*/spacesd bin/spacesd DEPLOY=1' 'skhd --reload'
+rm -f "$T/repo/.git/live-commit"
+if FAIL="make" real try both; then fail "try: a failed build stops"; fi
 # Agent-shell guard refuses real live mutations, while allowing LIVE_DRY=1 previews.
 rc=0
 out="$(CLAUDECODE=1 LIVE_ALLOW_AGENT="" LIVE_DRY="" LIVE_MAIN="$T/repo" "$ROOT/scripts/live.sh" back 2>&1)" || rc=$?
@@ -137,6 +163,10 @@ FAKE_AX=0 real try daemon_ax
 expect "try: daemon warns when ax=0" 'WARNING: spacesd does not have Accessibility' 'spacesd -m axprompt' 'Device Control and Data Access'
 FAKE_AX=1 real back
 expect "back: daemon quiet when ax=1" 'launchctl kickstart' '!WARNING: spacesd does not have Accessibility'
+printf '#!/bin/sh\necho "spacesd not running" >&2\nexit 1\n' >"$T/repo/spacesd/bin/spacesd"
+if LIVE_STATUS_WAIT=1 real try daemon_ax; then fail "try: a daemon that never comes up fails"; else expect "try: a daemon that never comes up fails" 'spacesd does not answer after its restart' '/tmp/spacesd.err.log' 'applying it failed'; fi
+rm "$T/repo/spacesd/bin/spacesd"
+real back
 rm -rf "$T/repo/spacesd/bin"
 
 # Named as the live binary, this checkout's spacesd must refuse to build without DEPLOY=1.
@@ -151,6 +181,25 @@ if out="$(make -C "$ROOT/spacesd" -B bin/spacesd DEPLOY=1 SIGN_ID= 2>&1)"; then
   fail "makefile: built an ad-hoc deploy binary without spacesd-selfsign"
 else
   expect "makefile: refuses ad-hoc deploy without spacesd-selfsign" 'spacesd-selfsign cert is missing' 'setup-codesign\.sh' '!clang'
+fi
+
+# live.sh rebuilds for a changed makefile, so the binary must depend on it. -W treats a file as just changed.
+mkdir -p "$T/daemon/bin"
+cp -R "$ROOT/spacesd/makefile" "$ROOT/spacesd/src" "$ROOT/spacesd/vendor" "$T/daemon"
+touch "$T/daemon/bin/spacesd"
+out="$(make -C "$T/daemon" -n bin/spacesd 2>&1)"
+expect "makefile: an unchanged daemon is up to date" '!clang'
+out="$(make -C "$T/daemon" -n -W makefile bin/spacesd 2>&1)"
+expect "makefile: a changed makefile rebuilds the daemon" 'clang'
+mkdir "$T/unsigned"
+printf '#!/bin/sh\nexit 0\n' >"$T/unsigned/clang"
+printf '#!/bin/sh\nexit 1\n' >"$T/unsigned/codesign"
+chmod +x "$T/unsigned/clang" "$T/unsigned/codesign"
+echo signed >"$T/daemon/bin/spacesd"
+if PATH="$T/unsigned:$PATH" make -C "$T/daemon" -B bin/spacesd SIGN_ID=x >/dev/null 2>&1 || [[ "$(cat "$T/daemon/bin/spacesd")" != signed ]]; then
+  fail "makefile: a failed signing keeps the old daemon"
+else
+  ok "makefile: a failed signing keeps the old daemon"
 fi
 
 exit $bad

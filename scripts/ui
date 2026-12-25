@@ -20,7 +20,8 @@ ui spacesd ARGS...       spacesd -m ARGS
 ui run CMD...            any shell command in the guest
 ui until [--timeout S] CMD...
                          wait until the guest shell command succeeds (default 5 s); fails with its last output
-ui logs [SVC] [N]        the services' logs (yabai, spacesd, skhd, sketchybar), as scripts/agent-app.sh logs
+ui dialog                names the process of a macOS system dialog on the guest's screen, or fails if there is none
+ui logs [SVC] [N]       the services' logs (yabai, spacesd, skhd, sketchybar), as scripts/agent-app.sh logs
 EOF
   exit 1
 }
@@ -79,6 +80,13 @@ until out=\$(cond 2>&1); do
   if [ \$SECONDS -ge \$end ]; then echo "ui: not true within ${timeout}s:" $(printf '%q' "$*"); echo "\$out"; exit 1; fi
   sleep 0.1
 done
+EOF
+    ;;
+  dialog)
+    guest_exec 20 <<'EOF'
+osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); ObjC.import("Foundation");
+ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0))).map(w => w.kCGWindowOwnerName)
+  .filter(o => ["UserNotificationCenter", "universalAccessAuthWarn", "SecurityAgent", "CoreServicesUIAgent"].includes(o)).join(" ")' | grep .
 EOF
     ;;
   logs) shift; exec "$(dirname "${BASH_SOURCE[0]}")/agent-app.sh" logs "$@" ;;

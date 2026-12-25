@@ -2,6 +2,7 @@
 #include "state.h"
 #include "render.h"
 #include "mirror.h"
+#include "reload.h"
 #include "skylight.h"
 #include "workspace.h"
 #include "yabai_ipc.h"
@@ -48,10 +49,15 @@ static void app_hold(pid_t pid, uint32_t wid, uint64_t gen, int tick, int stable
   });
 }
 
-static void cmd_focus(int mc, char* reply, size_t rsz) {
+// "w4" is workspace 4, as the hotkeys count; "4" is Mission Control's space 4 on any display, as bar items do.
+static int find_target(const char* arg, char* reply, size_t rsz) {
+  int t = arg[0] == 'w' ? workspace_index(g_sp, g_nsp, atoi(arg + 1)) : sp_by_mc(atoi(arg));
+  if (t < 0) snprintf(reply, rsz, "err: no space %s", arg);
+  return t;
+}
+
+static void cmd_focus(int t, char* reply, size_t rsz) {
   g_app_gen++;
-  int t = sp_by_mc(mc);
-  if (t < 0) { snprintf(reply, rsz, "err: no space with index %d", mc); return; }
   // Dock-switch the windowed half of a pair so macOS does not yank focus to another space's MRU app.
   uint64_t active = SLSGetActiveSpace(g_cid);
   int ai = sp_by_sid(active);
@@ -98,29 +104,23 @@ static void cmd_app(const char* name, char* reply, size_t rsz) {
 }
 
 static bool create_space_on(int d, char out[40], char* err, size_t errsz) {
-  rebuild_spaces();
-  char snap[MAX_SPACES][40];
-  int snap_n = g_nsp;
-  for (int i = 0; i < g_nsp; i++) memcpy(snap[i], g_sp[i].uuid, 40);
+  struct sid_set seen;
+  snapshot_spaces(&seen);
+  if (yabai_display_count() < d) { snprintf(err, errsz, "yabai does not answer or lacks display %d", d); return false; }
   if (!yabai_cmdf(err, errsz, "space --create %d", d)) return false;
-  int nu = -1;
-  for (int tries = 0; tries < 15 && nu < 0; tries++) {
-    wait_rebuild();
-    nu = find_new_space(snap, snap_n);
-  }
+  int nu = wait_new_space(&seen);
   if (nu < 0) { snprintf(err, errsz, "new space not found"); return false; }
   if (g_sp[nu].display != d) {
-    char derr[128] = "";
-    snprintf(err, errsz, "new space landed on d%d", g_sp[nu].display);
-    destroy_space(nu, derr, sizeof(derr));
+    int on = g_sp[nu].display;
+    char why[128] = "";
+    nu = spare_space(g_sp[nu].sid, why, sizeof(why));
+    if (nu >= 0) destroy_space(nu, why, sizeof(why));
+    snprintf(err, errsz, "new space landed on d%d%s%s", on, *why ? ", " : "", why);
     return false;
   }
   memcpy(out, g_sp[nu].uuid, 40);
-  int last = -1;
-  for (int i = 0; i < g_nsp; i++)
-    if (g_sp[i].display == d && (last < 0 || g_sp[i].mc > g_sp[last].mc)) last = i;
-  if (last >= 0 && last != nu && yabai_agrees(nu) && yabai_agrees(last))
-    yabai_cmdf(err, errsz, "space %d --move %d", g_sp[nu].mc, g_sp[last].mc);
+  int last = last_space_on(g_sp, g_nsp, d);
+  if (last >= 0 && last != nu) reorder_space(nu, last, err, errsz);
   return true;
 }
 
@@ -131,35 +131,114 @@ static void cmd_create(const char* name, char* reply, size_t rsz) {
     return;
   }
   if (name && *name) names_set(p_uuid, name);
-  if (g_ndisplays >= 2 && !create_space_on(2, m_uuid, err, sizeof(err)))
+  if (!settled_spaces()) logln("create: the space list is unclear");
+  int p = sp_by_uuid(p_uuid);
+  // Display 2 may have a spare space, such as the one it came with when there was no workspace to mirror.
+  if (g_ndisplays >= 2 && p >= 0 && g_sp[p].pair < 0 && !create_space_on(2, m_uuid, err, sizeof(err)))
     logln("create: mirror: %s", err);
   full_resync("create");
-  int p = sp_by_uuid(p_uuid);
+  mirrors_remember();
+  p = sp_by_uuid(p_uuid);
   if (p >= 0) {
     char freply[128] = "";
-    cmd_focus(g_sp[p].mc, freply, sizeof(freply));
+    cmd_focus(p, freply, sizeof(freply));
     if (strncmp(freply, "err", 3) == 0) logln("create: focus: %s", freply);
   }
   snprintf(reply, rsz, "ok: created%s%s", name && *name ? " " : "",
            name ? name : "");
 }
 
-static void cmd_destroy(char* reply, size_t rsz) {
-  rebuild_spaces();
-  int p = active_primary();
-  if (p < 0) { snprintf(reply, rsz, "err: no active space"); return; }
-  if (g_sp[p].mc <= PINNED) { snprintf(reply, rsz, "refused: pinned"); return; }
+#define FIT_PASSES 10
+#define FIT_PASS_MS 80
 
-  struct destroy_plan plan = plan_destroy(g_sp, g_nsp, p);
+static bool rect_eq(struct rect a, struct rect b) {
+  return fabs(a.x - b.x) < 1.0 && fabs(a.y - b.y) < 1.0
+      && fabs(a.w - b.w) < 1.0 && fabs(a.h - b.h) < 1.0;
+}
+
+static bool window_live_rect(uint32_t wid, struct rect* out) {
+  CGRect f;
+  if (SLSGetWindowBounds(g_cid, wid, &f) != kCGErrorSuccess) return false;
+  *out = (struct rect){f.origin.x, f.origin.y, f.size.width, f.size.height};
+  return true;
+}
+
+static bool window_set_rect(pid_t pid, uint32_t wid, struct rect r) {
+  bool ok = sls_window_ax_set_frame(pid, wid, CGRectMake(round(r.x), round(r.y), round(r.w), round(r.h)));
+  if (!ok) logln("window %u: could not set its frame (ax=%d)", wid, sls_ax_trusted());
+  return ok;
+}
+
+// The window server carries a window to its new display about 100 ms after the move, at its old size, and AppKit
+// may then restore the frame it last had there. yabai's cached frame misses both, so passes read the live one.
+static void fit_window_pass(uint32_t wid, pid_t pid, uint64_t sid, int left, struct rect tried) {
+  if (left <= 0) return;
+  spacesd_after_ms(FIT_PASS_MS, ^{
+    struct rect disp = {0}, cur;
+    if (!window_live_rect(wid, &cur)) return;
+    // Ask once per frame: `tried` starts as the frame on the old display, so a window that has not arrived is left
+    // alone, and one that refuses the size (fixed or minimum size) keeps the frame it had.
+    if (rect_eq(cur, tried)) { fit_window_pass(wid, pid, sid, left - 1, tried); return; }
+    rebuild_windows();
+    uint64_t on = 0, dest = sid;
+    for (int w = 0; w < g_nwin && !on; w++)
+      if (g_win[w].wid == wid) on = g_win[w].sid;
+    // macOS moved the window on if its destination was destroyed meanwhile (a second alt+w).
+    if (sp_by_sid(dest) < 0 && on) dest = on;
+    int si = sp_by_sid(dest);
+    if (on != dest || si < 0 || !workspace_display_bounds(g_sp[si].display_id, &disp.x, &disp.y, &disp.w, &disp.h)) {
+      fit_window_pass(wid, pid, dest, left - 1, tried);
+      return;
+    }
+    struct rect want = fit_rect(display_usable_rect(disp, g_cfg.bar_height), cur);
+    bool ok = rect_eq(cur, want);
+    if (!ok) {
+      ok = window_set_rect(pid, wid, want);
+      logln("fit: window %u %.0f,%.0f %.0fx%.0f -> %.0f,%.0f %.0fx%.0f%s", wid, cur.x, cur.y, cur.w, cur.h,
+            want.x, want.y, want.w, want.h, ok ? "" : " (failed)");
+    }
+    // A failed call is tried again, but costs three passes: a hung app blocks this queue for each one.
+    fit_window_pass(wid, pid, dest, left - (ok ? 1 : 3), ok ? cur : tried);
+  });
+}
+
+// Gives keyboard focus back to a pair after raw switches; never Dock-switches an empty space.
+static void focus_windowed_half(uint64_t sid) {
+  int i = sp_by_sid(sid), dock = -1;
+  if (i < 0) return;
+  if (win_on_sid(sid) > 0) dock = i;
+  else if (g_sp[i].pair >= 0 && win_on_sid(g_sp[g_sp[i].pair].sid) > 0) dock = g_sp[i].pair;
+  char err[128] = "";
+  if (dock >= 0 && yabai_agrees(dock)) yabai_cmdf(err, sizeof(err), "space --focus %d", g_sp[dock].mc);
+}
+
+// The workspace a command is about, or -1 with the reply set.
+static int command_primary(char* reply, size_t rsz) {
+  int p = settled_primary();
+  if (p < 0) {
+    snprintf(reply, rsz, "err: the space list is unclear, try again");
+    schedule_sync(); // the table now holds that list
+  } else if (mirrors_swapped()) { snprintf(reply, rsz, "refused: the displays have traded places"); return -1; }
+  return p;
+}
+
+static void cmd_destroy(char* reply, size_t rsz) {
+  int p = command_primary(reply, rsz);
+  if (p < 0) return;
+  if (g_sp[p].mc <= PINNED) { snprintf(reply, rsz, "refused: pinned"); return; }
+  if (g_sp[p].fullscreen) { snprintf(reply, rsz, "refused: fullscreen"); return; }
+
+  struct destroy_plan plan = plan_destroy(g_sp, g_nsp, p, mirror_on_record(p));
   if (!plan.allowed) {
     snprintf(reply, rsz, "refused: last space on display");
     return;
   }
 
-  char p_uuid[40], s_uuid[40] = "", t_uuid[40] = "";
+  char p_uuid[40];
   memcpy(p_uuid, g_sp[p].uuid, 40);
-  if (plan.mirror >= 0) memcpy(s_uuid, g_sp[plan.mirror].uuid, 40);
-  if (plan.d1_target >= 0) memcpy(t_uuid, g_sp[plan.d1_target].uuid, 40);
+  uint64_t p_sid = g_sp[p].sid;
+  uint64_t s_sid = plan.mirror >= 0 ? g_sp[plan.mirror].sid : 0;
+  uint64_t t_sid = plan.d1_target >= 0 ? g_sp[plan.d1_target].sid : 0;
 
   // Switch both displays off via SA 0x02 before destroying (instant, no transition or MRU yank).
   g_gen++;
@@ -171,14 +250,13 @@ static void cmd_destroy(char* reply, size_t rsz) {
   for (int w = 0; w < 10; w++) {
     usleep(30000);
     rebuild_spaces();
-    int pi = sp_by_uuid(p_uuid);
-    int si = s_uuid[0] ? sp_by_uuid(s_uuid) : -1;
+    int pi = sp_by_sid(p_sid), si = sp_by_sid(s_sid);
     if ((pi < 0 || !g_sp[pi].visible) && (si < 0 || !g_sp[si].visible)) break;
   }
 
   // Destroy primary first so a failure never leaves D2 short of a mirror or wipes the primary's name.
   char err[128] = "";
-  int pi = sp_by_uuid(p_uuid);
+  int pi = find_space(p_sid);
   if (pi >= 0 && !destroy_space(pi, err, sizeof(err))) {
     logln("destroy: primary: %s", err);
     full_resync("destroy");
@@ -187,145 +265,114 @@ static void cmd_destroy(char* reply, size_t rsz) {
   }
   names_set(p_uuid, NULL);
 
-  if (s_uuid[0]) {
-    rebuild_spaces();
-    int si = sp_by_uuid(s_uuid);
-    if (si >= 0) {
-      int dest = t_uuid[0] ? sp_by_uuid(t_uuid) : -1;
-      if (dest < 0) dest = sp_by_mc(PINNED);
-      if (dest >= 0) {
-        for (int pass = 0; pass < 4; pass++) {
-          rebuild_windows();
-          uint64_t s_sid = g_sp[si].sid;
-          int moved = 0;
-          for (int w = 0; w < g_nwin; w++) {
-            if (g_win[w].sid == s_sid) {
-              move_window(g_win[w].wid, dest);
-              moved++;
-            }
-          }
-          if (!moved) break;
-          usleep(60000);
-          rebuild_spaces();
-          si = sp_by_uuid(s_uuid);
-          dest = t_uuid[0] ? sp_by_uuid(t_uuid) : -1;
-          if (dest < 0) dest = sp_by_mc(PINNED);
-          if (si < 0 || dest < 0) break;
-        }
-      }
-      if (si >= 0 && !destroy_space(si, err, sizeof(err))) {
-        logln("destroy: mirror: %s", err);
-        // Push surviving empty mirror to the end of its display so remaining pairs stay aligned for sweep.
-        rebuild_spaces();
-        si = sp_by_uuid(s_uuid);
-        if (si >= 0) {
-          int last = -1;
-          for (int i = 0; i < g_nsp; i++)
-            if (g_sp[i].display == g_sp[si].display
-                && (last < 0 || g_sp[i].mc > g_sp[last].mc))
-              last = i;
-          if (last >= 0 && last != si && yabai_agrees(si) && yabai_agrees(last))
-            yabai_cmdf(err, sizeof(err), "space %d --move %d", g_sp[si].mc, g_sp[last].mc);
-        }
-      }
+  for (int pass = 0; s_sid && pass < 4; pass++) {
+    int si = find_space(s_sid);
+    int dest = t_sid ? find_space(t_sid) : -1;
+    if (dest < 0) dest = sp_by_mc(PINNED);
+    if (si < 0 || dest < 0) break;
+    rebuild_windows();
+    int moved = 0;
+    for (int w = 0; w < g_nwin; w++) {
+      if (g_win[w].sid != s_sid) continue;
+      struct rect before;
+      bool has_before = window_live_rect(g_win[w].wid, &before);
+      move_window(g_win[w].wid, dest);
+      if (has_before && g_sp[si].display != g_sp[dest].display)
+        fit_window_pass(g_win[w].wid, g_win[w].pid, g_sp[dest].sid, FIT_PASSES, before);
+      moved++;
     }
+    if (!moved) break;
+    usleep(60000);
+    rebuild_spaces();
+  }
+  if (s_sid && find_space(s_sid) >= 0) {
+    int si = spare_space(s_sid, err, sizeof(err));
+    // One that stays is an orphan mirror, which the sweep looks after.
+    if (si < 0 || !destroy_space(si, err, sizeof(err))) logln("destroy: mirror: %s", err);
   }
 
   full_resync("destroy");
-
-  // Restore keyboard focus to a windowed half of the landing pair; never Dock-switch an empty space.
-  if (t_uuid[0]) {
-    int ti = sp_by_uuid(t_uuid);
-    if (ti >= 0) {
-      int dock = -1;
-      if (win_on_sid(g_sp[ti].sid) > 0) dock = ti;
-      else if (g_sp[ti].pair >= 0 && win_on_sid(g_sp[g_sp[ti].pair].sid) > 0)
-        dock = g_sp[ti].pair;
-      if (dock >= 0 && yabai_agrees(dock))
-        yabai_cmdf(err, sizeof(err), "space --focus %d", g_sp[dock].mc);
-    }
-  }
+  focus_windowed_half(t_sid);
   snprintf(reply, rsz, "ok");
 }
 
 static void cmd_move(const char* dir, char* reply, size_t rsz) {
-  rebuild_spaces();
-  int p = active_primary();
-  if (p < 0 || g_sp[p].mc <= PINNED) { snprintf(reply, rsz, "refused"); return; }
-  int d1max = 0;
-  for (int i = 0; i < g_nsp; i++)
-    if (g_sp[i].display == 1 && g_sp[i].mc > d1max) d1max = g_sp[i].mc;
-  int target;
-  if (strcmp(dir, "left") == 0 && g_sp[p].mc > PINNED + 1)
-    target = g_sp[p].mc - 1;
-  else if (strcmp(dir, "right") == 0 && g_sp[p].mc < d1max)
-    target = g_sp[p].mc + 1;
-  else { snprintf(reply, rsz, "refused: boundary"); return; }
+  int p = command_primary(reply, rsz);
+  if (p < 0) return;
+  if (g_sp[p].num == 0) { snprintf(reply, rsz, "refused"); return; }
+  int step = strcmp(dir, "left") == 0 ? -1 : strcmp(dir, "right") == 0 ? 1 : 0;
+  int ti = step ? workspace_index(g_sp, g_nsp, g_sp[p].num + step) : -1;
+  if (ti < 0) { snprintf(reply, rsz, "refused: boundary"); return; }
 
-  int s_mc = -1, s_target_mc = -1;
-  if (g_sp[p].pair >= 0) {
-    s_mc = g_sp[g_sp[p].pair].mc;
-    int tp = sp_by_mc(target);
-    if (tp >= 0 && g_sp[tp].pair >= 0) s_target_mc = g_sp[g_sp[tp].pair].mc;
-  }
+  uint64_t p_sid = g_sp[p].sid, s_sid = 0, st_sid = 0;
+  int m = mirror_on_record(p), tm = mirror_on_record(ti);
+  if (m < 0 && tm < 0) { m = g_sp[p].pair; tm = g_sp[ti].pair; }
+  if (m >= 0 && tm >= 0) { s_sid = g_sp[m].sid; st_sid = g_sp[tm].sid; }
   char err[128] = "";
   g_gen++;
-  int ti = sp_by_mc(target);
-  if (ti < 0 || !yabai_agrees(p) || !yabai_agrees(ti)) {
-    snprintf(reply, rsz, "err: yabai out of sync");
-    return;
-  }
-  yabai_cmdf(err, sizeof(err), "space --focus %d", g_sp[p].mc);
-  if (!yabai_cmdf(err, sizeof(err), "space --move %d", target)) {
+  if (!reorder_space(p, ti, err, sizeof(err))) {
+    if (yabai_silent()) mirror_order_unknown();
     snprintf(reply, rsz, "err: move: %s", err);
     return;
   }
-  rebuild_spaces();
-  int si = sp_by_mc(s_mc), sti = sp_by_mc(s_target_mc);
-  if (si >= 0 && sti >= 0 && yabai_agrees(si) && yabai_agrees(sti))
-    yabai_cmdf(err, sizeof(err), "space %d --move %d", s_mc, s_target_mc);
+  int si = sp_by_sid(s_sid), sti = sp_by_sid(st_sid);
+  if (s_sid && (si < 0 || sti < 0 || !reorder_space(si, sti, err, sizeof(err)))) {
+    logln("move: mirror: %s", err);
+    mirror_order_unknown();
+  }
   full_resync("move");
+  focus_windowed_half(p_sid);
   snprintf(reply, rsz, "ok");
 }
 
 static void cmd_rename(const char* name, char* reply, size_t rsz) {
-  rebuild_spaces();
-  int p = active_primary();
-  if (p < 0 || g_sp[p].mc <= PINNED) { snprintf(reply, rsz, "refused"); return; }
-  names_set(g_sp[p].uuid, name);
+  int p = command_primary(reply, rsz);
+  if (p < 0) return;
+  if (g_sp[p].num == 0) { snprintf(reply, rsz, "refused"); return; }
+  char uuid[40];
+  memcpy(uuid, g_sp[p].uuid, sizeof(uuid));
+  int num = g_sp[p].num;
+  bool saved = names_set(uuid, name);
+  if (name && *name && !name_for_uuid(uuid)) { snprintf(reply, rsz, "err: no room for the name, try again"); return; }
   render(false);
-  snprintf(reply, rsz, "ok: %d=%s", g_sp[p].mc - PINNED, name ? name : "");
+  snprintf(reply, rsz, "ok: %d=%s%s", num, name ? name : "",
+           saved ? "" : " (not saved yet, trying again; see the log)");
 }
 
-static void cmd_send(int mc, char* reply, size_t rsz) {
+static void cmd_send(const char* target, char* reply, size_t rsz) {
   g_app_gen++;
   rebuild_spaces();
-  int t = sp_by_mc(mc);
-  if (t < 0) { snprintf(reply, rsz, "err: no space %d", mc); return; }
+  int t = find_target(target, reply, rsz);
+  if (t < 0) return;
   int p = (g_sp[t].display == 1) ? t : (g_sp[t].pair >= 0 ? g_sp[t].pair : t);
 
   uint32_t wid = 0;
   int cur_mc = -1;
   pid_t pid = 0;
   char out[8192];
-  for (int tries = 0; tries < 4 && wid == 0; tries++) {
+  for (int tries = 0; tries < 4 && wid == 0 && !yabai_silent(); tries++) {
     const char* qv[] = {"query", "--windows", "--window"};
     if (yabai_query(out, sizeof(out), 3, qv))
       yabai_parse_window(out, strlen(out), &wid, &cur_mc, &pid);
     if (wid == 0) usleep(120000);
   }
-  if (wid == 0) { snprintf(reply, rsz, "err: no focused window"); return; }
+  if (wid == 0) { snprintf(reply, rsz, yabai_silent() ? "err: yabai is not answering" : "err: no focused window"); return; }
 
   int dest = p;
   if (cur_mc == g_sp[p].mc && g_sp[p].pair >= 0) dest = g_sp[p].pair;
 
   char err[128] = "";
   if (!yabai_agrees(dest)) { snprintf(reply, rsz, "err: yabai out of sync"); return; }
+  struct rect before;
+  bool has_before = window_live_rect(wid, &before);
   if (!yabai_cmdf(err, sizeof(err), "window %u --space %d", wid, g_sp[dest].mc)) {
     snprintf(reply, rsz, "err: move: %s", err);
     return;
   }
   g_gen++;
+  int src = sp_by_mc(cur_mc);
+  if (has_before && src >= 0 && g_sp[src].display != g_sp[dest].display)
+    fit_window_pass(wid, pid, g_sp[dest].sid, FIT_PASSES, before);
   yabai_cmdf(err, sizeof(err), "space --focus %d", g_sp[dest].mc);
   if (g_sp[dest].pair >= 0)
     yabai_sa_space_switch(g_sp[g_sp[dest].pair].sid);
@@ -345,17 +392,72 @@ static bool query_window_by_id(uint32_t wid, struct yabai_win_info* out) {
     const char* qv[] = {"query", "--windows", "--window", wbuf};
     if (!yabai_query(buf, sizeof(buf), 4, qv)) return false;
   }
-  return yabai_parse_window_detail(buf, strlen(buf), out);
+  if (!yabai_parse_window_detail(buf, strlen(buf), out)) return false;
+  // yabai's frame is the old display's after a cross-display send.
+  struct rect live;
+  if (window_live_rect(out->wid, &live)) {
+    out->x = live.x;
+    out->y = live.y;
+    out->w = live.w;
+    out->h = live.h;
+    out->has_frame = true;
+  }
+  return true;
+}
+
+// Full height under the bar, keeping the window's column.
+static void cmd_maximize(char* reply, size_t rsz) {
+  rebuild_spaces();
+  struct yabai_win_info wi;
+  if (!query_window_by_id(0, &wi) || !wi.has_frame) { snprintf(reply, rsz, "err: no focused window"); return; }
+  if (wi.is_native_fullscreen || wi.is_tiled) {
+    snprintf(reply, rsz, "err: window is %s", wi.is_tiled ? "tiled" : "in native fullscreen");
+    return;
+  }
+  int si = sp_by_mc(wi.space);
+  struct rect disp = {0};
+  if (si < 0 || !workspace_display_bounds(g_sp[si].display_id, &disp.x, &disp.y, &disp.w, &disp.h)) {
+    snprintf(reply, rsz, "err: display bounds unavailable");
+    return;
+  }
+  struct rect usable = display_usable_rect(disp, g_cfg.bar_height);
+  struct rect want = rect_onto_display(disp, g_cfg.bar_height, (struct rect){wi.x, wi.y, wi.w, wi.h});
+  want.y = usable.y;
+  want.h = usable.h;
+  if (!window_set_rect(wi.pid, wi.wid, want)) {
+    snprintf(reply, rsz, sls_ax_trusted() ? "err: window %u refused the frame"
+                                          : "err: window %u: no Accessibility permission, run spacesd -m axprompt", wi.wid);
+    return;
+  }
+  snprintf(reply, rsz, "ok: window %u maximized", wi.wid);
 }
 
 static void theater_recenter_window(uint32_t wid, struct rect disp) {
   struct yabai_win_info wi;
   if (!query_window_by_id(wid, &wi) || !wi.has_frame) return;
   struct rect c = theater_center_rect(disp, g_cfg.bar_height, wi.w, wi.h);
-  if (fabs(wi.x - c.x) >= 1.0 || fabs(wi.y - c.y) >= 1.0) {
-    char err[128] = "";
-    yabai_cmdf(err, sizeof(err), "window %u --move abs:%d:%d", wid, (int)c.x, (int)c.y);
-  }
+  if (fabs(wi.x - c.x) >= 1.0 || fabs(wi.y - c.y) >= 1.0)
+    sls_window_ax_set_origin(wi.pid, wid, CGPointMake(c.x, c.y));
+}
+
+#define THEATER_SETTLE_PASSES 4
+#define THEATER_SETTLE_MS 120
+
+// The live frame trails the resize and aspect-ratio snaps (e.g. mpv), so the window is centred again as it settles.
+static void theater_settle_pass(const char* uuid, uint32_t wid, uint64_t gen, int left) {
+  if (left <= 0) return;
+  struct { char u[40]; } target;
+  snprintf(target.u, sizeof(target.u), "%s", uuid);
+  spacesd_after_ms(THEATER_SETTLE_MS, ^{
+    int idx = theater_find(g_theater, g_ntheater, target.u);
+    if (idx < 0 || g_theater[idx].settle_gen != gen || g_theater[idx].wid != wid) return;
+    int s = sp_by_uuid(target.u);
+    struct rect d = {0};
+    if (s < 0 || !workspace_display_bounds(g_sp[s].display_id, &d.x, &d.y, &d.w, &d.h)) return;
+    struct yabai_win_info cur;
+    if (query_window_by_id(wid, &cur) && cur.space == g_sp[s].mc) theater_recenter_window(wid, d);
+    theater_settle_pass(target.u, wid, gen, left - 1);
+  });
 }
 
 static void cmd_theater(char* reply, size_t rsz) {
@@ -378,10 +480,7 @@ static void cmd_theater(char* reply, size_t rsz) {
     if (ent.wid != 0 && ent.has_saved_frame) {
       struct yabai_win_info cur;
       if (query_window_by_id(ent.wid, &cur) && cur.space == sp_mc) {
-        yabai_cmdf(err, sizeof(err), "window %u --move abs:%d:%d",
-                   ent.wid, (int)round(ent.saved_frame.x), (int)round(ent.saved_frame.y));
-        yabai_cmdf(err, sizeof(err), "window %u --resize abs:%d:%d",
-                   ent.wid, (int)round(ent.saved_frame.w), (int)round(ent.saved_frame.h));
+        window_set_rect(cur.pid, ent.wid, ent.saved_frame);
         if (ent.was_tiled)
           yabai_cmdf(err, sizeof(err), "window %u --toggle float", ent.wid);
       }
@@ -403,40 +502,20 @@ static void cmd_theater(char* reply, size_t rsz) {
   uint64_t sgen = ++g_theater_gen;
   ent->settle_gen = sgen;
 
+  bool sized = true;
   struct yabai_win_info wi;
   if (query_window_by_id(0, &wi) && wi.space == sp_mc
       && !wi.is_native_fullscreen && wi.has_frame) {
     ent->wid = wi.wid;
     ent->has_saved_frame = true;
-    ent->saved_frame = (struct rect){wi.x, wi.y, wi.w, wi.h};
+    ent->saved_frame = rect_onto_display(disp, g_cfg.bar_height, (struct rect){wi.x, wi.y, wi.w, wi.h});
     ent->was_tiled = !wi.is_floating;
     if (ent->was_tiled)
       yabai_cmdf(err, sizeof(err), "window %u --toggle float", wi.wid);
 
-    // Move to the usable origin before resizing so macOS does not clamp against screen edges.
-    struct rect usable = theater_usable_rect(disp, g_cfg.bar_height);
-    yabai_cmdf(err, sizeof(err), "window %u --move abs:%d:%d",
-               wi.wid, (int)usable.x, (int)usable.y);
-    yabai_cmdf(err, sizeof(err), "window %u --resize abs:%d:%d",
-               wi.wid, (int)usable.w, (int)usable.h);
+    sized = window_set_rect(wi.pid, wi.wid, display_usable_rect(disp, g_cfg.bar_height));
     theater_recenter_window(wi.wid, disp);
-
-    // Second pass catches asynchronous aspect-ratio snaps (e.g. mpv).
-    struct { char u[40]; } target;
-    memcpy(target.u, sp_uuid, sizeof(target.u));
-    uint32_t twid = wi.wid;
-    spacesd_after_ms(120, ^{
-      int idx = theater_find(g_theater, g_ntheater, target.u);
-      if (idx < 0 || g_theater[idx].settle_gen != sgen || g_theater[idx].wid != twid)
-        return;
-      int s = sp_by_uuid(target.u);
-      if (s < 0) return;
-      struct rect d = {0};
-      if (!workspace_display_bounds(g_sp[s].display_id, &d.x, &d.y, &d.w, &d.h)) return;
-      struct yabai_win_info cur;
-      if (query_window_by_id(twid, &cur) && cur.space == g_sp[s].mc)
-        theater_recenter_window(twid, d);
-    });
+    theater_settle_pass(sp_uuid, wi.wid, sgen, THEATER_SETTLE_PASSES);
   }
 
   uint32_t bwid = 0;
@@ -444,7 +523,9 @@ static void cmd_theater(char* reply, size_t rsz) {
   if (bwid > 0) yabai_sa_window_to_space(g_sp[si].sid, bwid);
   render(false);
   logln("theater: on mc=%d d%d %.8s wid=%u backdrop=%u", sp_mc, disp_idx, sp_uuid, ent->wid, bwid);
-  snprintf(reply, rsz, "ok: theater on mc=%d wid=%u", sp_mc, ent->wid);
+  snprintf(reply, rsz, "ok: theater on mc=%d wid=%u%s", sp_mc, ent->wid,
+           sized ? "" : sls_ax_trusted() ? " (the window refused the size)"
+                                         : " (window not resized: no Accessibility permission, run spacesd -m axprompt)");
 }
 
 static void cmd_status(char* reply, size_t rsz) {
@@ -462,20 +543,22 @@ static void cmd_status(char* reply, size_t rsz) {
     else if (s->pair >= 0) nm = name_for_uuid(g_sp[s->pair].uuid);
     bool th = theater_find(g_theater, g_ntheater, s->uuid) >= 0;
     buf_appendf(reply, rsz, &off,
-                "mc=%-2d d%d sid=%-5llu vis=%d pair=%-2d %s %s%s\n",
+                "mc=%-2d d%d sid=%-5llu vis=%d pair=%-2d %s %s%s%s\n",
                 s->mc, s->display, (unsigned long long)s->sid, s->visible,
                 s->pair >= 0 ? g_sp[s->pair].mc : -1, s->uuid, nm ? nm : "",
-                th ? (nm && *nm ? " [theater]" : "[theater]") : "");
+                th ? (nm && *nm ? " [theater]" : "[theater]") : "",
+                s->fullscreen ? "[fullscreen]" : "");
   }
 }
 
 void handle_command(int argc, char** argv, char* reply, size_t rsz) {
   reply[0] = '\0';
   if (argc < 1) { snprintf(reply, rsz, "err: empty"); return; }
-  if (strcmp(argv[0], "focus") == 0 && argc >= 2)
-    cmd_focus(atoi(argv[1]), reply, rsz);
-  else if (strcmp(argv[0], "send") == 0 && argc >= 2)
-    cmd_send(atoi(argv[1]), reply, rsz);
+  if (strcmp(argv[0], "focus") == 0 && argc >= 2) {
+    int t = find_target(argv[1], reply, rsz);
+    if (t >= 0) cmd_focus(t, reply, rsz);
+  } else if (strcmp(argv[0], "send") == 0 && argc >= 2)
+    cmd_send(argv[1], reply, rsz);
   else if (strcmp(argv[0], "app") == 0 && argc >= 2)
     cmd_app(argv[1], reply, rsz);
   else if (strcmp(argv[0], "axprompt") == 0)
@@ -489,10 +572,12 @@ void handle_command(int argc, char** argv, char* reply, size_t rsz) {
     cmd_move(argv[1], reply, rsz);
   else if (strcmp(argv[0], "rename") == 0 && argc >= 2)
     cmd_rename(argv[1], reply, rsz);
+  else if (strcmp(argv[0], "maximize") == 0)
+    cmd_maximize(reply, rsz);
   else if (strcmp(argv[0], "theater") == 0)
     cmd_theater(reply, rsz);
   else if (strcmp(argv[0], "repaint") == 0) {
-    config_load(&g_cfg, getenv("HOME"));
+    config_reload();
     full_resync("repaint");
     papp_poll();
     snprintf(reply, rsz, "ok");

@@ -47,19 +47,35 @@ int sp_by_mc(int mc);
 int sp_by_uuid(const char* uuid);
 int win_on_sid(uint64_t sid);
 int visible_on_display(int display);
-int active_primary(void);
 
 bool rebuild_spaces(void);
 void rebuild_windows(void);
 void wait_rebuild(void);
-int find_new_space(char snapshot[][40], int snap_n);
+// Reads the list until two in a row are sound and the same, since one alone can be wrong. False if none are, and then
+// nothing may be destroyed, moved, named or recorded by what the list says.
+bool settled_spaces(void);
+// The workspace of the space the user is on, by such a list, or -1.
+int settled_primary(void);
+// The space with this sid, or -1 only once several lists in a row lack it.
+int find_space(uint64_t sid);
+void snapshot_spaces(struct sid_set* seen);
+// Waits for the one space that appeared since the snapshot; -1 if none did, or if it is unclear which.
+int wait_new_space(const struct sid_set* seen);
+// The space with this sid if spacesd may destroy it unasked: unnamed, and empty in two lists. Else -1 and why.
+int spare_space(uint64_t sid, char* why, size_t whysz);
 
+bool reorder_space(int i, int to, char* err, size_t errsz);
+bool carry_space(int i, int display, char* err, size_t errsz);
 bool destroy_space(int i, char* err, size_t errsz);
 void move_window(uint32_t wid, int i);
 bool yabai_agrees(int i);
 
 const char* name_for_uuid(const char* uuid);
-void names_set(const char* uuid, const char* name);
+// False while the names on disk are out of date; names_retry_save then tries again.
+bool names_set(const char* uuid, const char* name);
+// False while the names file is there but unreadable, so that a space without a name may have one.
+bool names_known(void);
+void names_retry_save(void);
 void names_load_or_migrate(void);
 
 bool app_is_running(const char* app);

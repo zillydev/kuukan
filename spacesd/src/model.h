@@ -19,7 +19,20 @@ struct sp {
   uint32_t display_id; // CGDirectDisplayID
   int mc;              // global mission-control index
   bool visible;
+  bool fullscreen;     // a window's native fullscreen space: listed among the others, but no workspace or mirror
+  bool unsure;         // listed without a type or a UUID, so it may be a fullscreen space or one coming or going
+  int num;             // workspace number on the bar (display 1 past PINNED), or 0
   int pair;            // partner index in space table, or -1
+};
+
+struct space_pair {
+  char mirror[40];
+  char primary[40];
+};
+
+struct sid_set {
+  uint64_t sid[2 * MAX_SPACES];
+  int n;
 };
 
 struct win {
@@ -90,13 +103,45 @@ struct autofocus_state {
 
 void buf_appendf(char* buf, size_t cap, size_t* off, const char* fmt, ...)
     __attribute__((format(printf, 4, 5)));
+// Fills in num and pair.
 void pair_spaces(struct sp* sp, int nsp, int ndisplays);
-int find_new_space_in(const struct sp* sp, int nsp, char snapshot[][40], int snap_n);
+// The space the bar numbers n (from 1) on display 1, or -1.
+int workspace_index(const struct sp* sp, int nsp, int n);
+// The last space on a display that is not a fullscreen one, or -1.
+int last_space_on(const struct sp* sp, int nsp, int display);
+// Sets, or for an empty name clears, uuid's name in tbl (MAX_NAMES entries, oldest first); true if tbl changed.
+// A full table drops its oldest name of an unlisted space; until then such names stay, as the space may only be away.
+bool names_put(struct name_entry* tbl, int* n, const char* uuid, const char* name,
+               const struct sp* sp, int nsp);
+// The one workspace or mirror listed that is not in seen, or -1 if there is none or more than one.
+int find_new_space_in(const struct sp* sp, int nsp, const struct sid_set* seen);
+void sid_set_add(struct sid_set* set, const struct sp* sp, int nsp);
+// Every space has a type and an identifier, and none is listed twice: the list can be trusted to say what is there.
+bool spaces_sound(const struct sp* sp, int nsp);
+// The same spaces in the same places, whichever are on screen.
+bool spaces_same(const struct sp* a, int na, const struct sp* b, int nb);
+int count_workspaces(const struct sp* sp, int nsp, int* mirrors);
+
+// The pair file: "mirror primary" UUIDs per line, "-" for an unknown primary and "first" for an empty UUID.
+int pairs_parse(const char* text, struct space_pair* out, int max);
+void pairs_append(char* buf, size_t cap, size_t* off, const char* mirror, const char* primary);
+// True if recorded mirrors are on display 1 and their primaries on display 2, and no pair is the right way round.
+bool pairs_swapped(const struct sp* sp, int nsp, const struct space_pair* pairs, int n);
+// A surplus space on display 2 that is a recorded mirror and whose recorded primary is not listed, or -1.
+int orphan_mirror(const struct sp* sp, int nsp, const struct space_pair* pairs, int n);
+// The space on display 2 that is on record as the mirror of sp[p], or -1.
+int recorded_mirror(const struct sp* sp, int nsp, const struct space_pair* pairs, int n, int p);
+// The first recorded mirror out of its primary's order, and the space it must take the place of.
+bool misplaced_mirror(const struct sp* sp, int nsp, const struct space_pair* pairs, int n, int* from, int* to);
 int pick_destroy_neighbor(const struct sp* sp, int nsp, int p);
-struct destroy_plan plan_destroy(const struct sp* sp, int nsp, int p);
+struct destroy_plan plan_destroy(const struct sp* sp, int nsp, int p, int mirror);
 enum cli_mode parse_cli_args(int argc, char* const* argv, bool* shadow);
 
-struct rect theater_usable_rect(struct rect disp, int bar_height);
+struct rect display_usable_rect(struct rect disp, int bar_height);
+// win moved and, only where it is larger, shrunk to lie within area.
+struct rect fit_rect(struct rect area, struct rect win);
+// win, fitted under the bar only if it is wholly off the display, as the live frame is until macOS carries a sent window over.
+struct rect rect_onto_display(struct rect disp, int bar_height, struct rect win);
 struct rect theater_center_rect(struct rect disp, int bar_height, double win_w, double win_h);
 int theater_find(const struct theater_entry* tbl, int n, const char* uuid);
 struct theater_entry* theater_add(struct theater_entry* tbl, int* n, int cap, const char* uuid);

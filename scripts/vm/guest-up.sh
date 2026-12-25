@@ -69,6 +69,27 @@ grant /usr/local/bin/sketchybar kTCCServiceAccessibility kTCCServiceScreenCaptur
 grant "$SD/bin/spacesd" kTCCServiceAccessibility kTCCServicePostEvent
 grant /usr/local/bin/guestinput kTCCServiceAccessibility kTCCServicePostEvent
 sudo killall tccd 2>/dev/null; killall tccd 2>/dev/null
+# macOS asks again about each screen-recording grant every 30 days, in a dialog that takes the focus and the keys.
+# replayd writes back what it remembers when it is asked to quit, hence -9.
+killall -9 replayd 2>/dev/null
+sudo python3 - "$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist" <<'EOF' || { echo "cannot postpone the screen-recording reminder"; exit 1; }
+import datetime, os, plistlib, sys
+path = sys.argv[1]
+approvals = {}
+if os.path.exists(path):
+    with open(path, "rb") as f:
+        approvals = plistlib.load(f)
+never = datetime.datetime(2100, 1, 1)
+for client in ("/bin/bash", "/usr/local/bin/sketchybar"):
+    approvals.setdefault(client, {}).update(
+        kScreenCaptureApprovalLastAlerted=never, kScreenCaptureApprovalLastUsed=never, kScreenCapturePrivacyHintDate=never)
+os.makedirs(os.path.dirname(path), exist_ok=True)
+with open(path, "wb") as f:
+    plistlib.dump(approvals, f)
+EOF
+sudo chown -R "$USER" "$HOME/Library/Group Containers/group.com.apple.replayd"
+killall -9 replayd 2>/dev/null
+killall UserNotificationCenter 2>/dev/null
 sleep 1
 
 start() { # name, then the command

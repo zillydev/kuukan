@@ -95,17 +95,4 @@ test "$(scripts/ui run 'yabai -m query --spaces --space | jq .index')" = 2 \
 scripts/ui until "yabai -m query --windows | jq -e 'any(.[]; .id == $term_new and .\"is-minimized\")'" >/dev/null
 scripts/ui key shift+alt+f
 scripts/ui until 'out=$(~/.config/kuukan/spacesd/bin/spacesd -m status) && grep -q -- "theater=0" <<<"$out"' >/dev/null
-# Close all TextEdit documents cleanly so TextEdit does not restore multiple windows in later proofs.
-scripts/ui key alt+2
-scripts/ui until 'test "$(yabai -m query --spaces --space | jq .index)" = 3' >/dev/null
-scripts/ui run 'open -a TextEdit'
-scripts/ui until 'yabai -m query --windows | jq -e "any(.[]; .app == \"TextEdit\" and .\"has-focus\")"' >/dev/null
-scripts/ui key alt+cmd+w
-scripts/ui until 'test "$(yabai -m query --windows | jq "[.[] | select(.app == \"TextEdit\")] | length")" = 0' >/dev/null
-scripts/ui key cmd+q
-scripts/ui run 'open -a Terminal'
-scripts/ui until 'yabai -m query --windows | jq -e "any(.[]; .app == \"Terminal\" and .\"has-focus\")"' >/dev/null
-scripts/ui key alt+cmd+w
-scripts/ui until 'test "$(yabai -m query --windows | jq "[.[] | select(.app == \"Terminal\")] | length")" = 0' >/dev/null
-scripts/ui key cmd+q
 echo "ok theater backdrop and empty-space guards held"

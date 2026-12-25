@@ -43,10 +43,15 @@ if [[ -z "$was_running" ]]; then
 fi
 
 # What a proof may leave behind and a service restart keeps: windows, extra spaces, user config, and SpaceLink state.
-RESET='pkill -x TextEdit 2>/dev/null
+RESET='pkill -x virtualdisplay && while [ "$(yabai -m query --displays | jq length)" -gt 1 ]; do sleep 0.2; done
+pkill -x TextEdit 2>/dev/null
+pkill -x Terminal 2>/dev/null
 pkill -x Calculator 2>/dev/null
 pkill -x "Microsoft Edge" 2>/dev/null
 pkill -f "http.server 8765" 2>/dev/null
+# talagentd reopens the windows of an app and its native fullscreen, whatever the app itself saved.
+while pgrep -x TextEdit >/dev/null || pgrep -x Terminal >/dev/null; do sleep 0.1; done
+killall talagentd 2>/dev/null; rm -rf ~/Library/Daemon\ Containers/*/Data/Library/Saved\ Application\ State/*.savedState
 yabai -m signal --remove sl-trace 2>/dev/null
 while n=$(yabai -m query --spaces | jq length) && [ "$n" -gt 2 ]; do yabai -m space --destroy "$n" || break; done
 : >~/.config/spacesd/names
@@ -88,10 +93,12 @@ for p in "${proofs[@]}"; do
   run="$(date +%H%M%S)"
   t0=$SECONDS
   why=""
-  { scripts/ui run "$RESET"; scripts/agent-app.sh sync; } >"$log" 2>&1 || why="the services did not restart"
+  { scripts/ui run "$RESET" && scripts/agent-app.sh sync; } >"$log" 2>&1 || why="the guest was not reset, or its services did not restart"
   if [[ -z "$why" ]]; then
-    run_with_timeout "$PROOF_TIMEOUT_S" "$p" "$log" || why="$(tail -1 "$log")"
+    run_with_timeout "$PROOF_TIMEOUT_S" "$p" "$log" || why="exit $?: $(tail -1 "$log")"
     shot="$(scripts/ui snap "proof-$name" 2>>"$log")" && cp "$shot" "$out/$name.png"
+    # A macOS dialog takes the focus and the keys, so whatever the proof said is about the dialog.
+    if dialog="$(scripts/ui dialog 2>>"$log")"; then why="a macOS dialog is up, see the snap: $dialog${why:+; $why}"; fi
     # A daemon that died during the proof leaves the bar looking fine for a while.
     down="$(scripts/agent-app.sh status 2>&1 | sed -n 's/^ *\([a-z]*\) DOWN$/\1/p' | tr '\n' ' ')"
     [[ -z "$down" ]] || why="${why:+$why; }not running afterwards: $down"

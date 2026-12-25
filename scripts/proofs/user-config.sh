@@ -14,6 +14,7 @@ scripts/ui run 'cat >~/.config/kuukan/config.json <<'\''EOF'\''
     { "id": "Notes", "app": "Notes", "icon": "󰠮", "bar": true, "hotkey": "alt - n" }
   ],
   "widgets": {
+    "clock": false,
     "cpu_ram": { "enabled": false },
     "todos": [
       { "id": "todo.custom", "icon": "󰄱", "file": "~/Obsidian/Personal/Todos.md" }
@@ -34,6 +35,12 @@ if scripts/ui bar --query cpu_percent >/dev/null 2>&1; then
   exit 1
 fi
 echo "ok cpu_ram disabled"
+
+# "clock" should be an object: that value alone is left out, and named.
+scripts/ui bar --query clock >/dev/null || { echo "clock missing"; exit 1; }
+logs="$(scripts/ui logs sketchybar 20)"
+grep -q 'ignoring widgets.clock in' <<<"$logs" || { echo "the bar's log does not name widgets.clock: $logs"; exit 1; }
+echo "ok an unusable value is left out and the others apply"
 
 for item in app.Notes todo.custom; do
   out="$(scripts/ui bar --query "$item")"

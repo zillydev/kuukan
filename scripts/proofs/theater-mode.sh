@@ -121,3 +121,23 @@ scripts/ui key shift+alt+f
 wait_theater 0
 scripts/ui until 'sketchybar --query cpu_percent | jq -e ".geometry.drawing == \"on\""' >/dev/null
 echo "ok manual toggle off restores normal space"
+
+# 6. A spacesd restarted alone, as a deploy does, shows what the last one hid.
+scripts/ui key shift+alt+f
+wait_theater 1
+scripts/ui until 'sketchybar --query cpu_percent | jq -e ".geometry.drawing == \"off\""' >/dev/null
+scripts/ui run 'pkill -x spacesd; while pgrep -x spacesd >/dev/null; do :; done; nohup ~/.config/kuukan/spacesd/bin/spacesd >~/agent-logs/spacesd.log 2>&1 &'
+wait_theater 0
+scripts/ui until 'sketchybar --query cpu_percent | jq -e ".geometry.drawing == \"on\""' >/dev/null \
+  || { echo "widgets still hidden after spacesd restarted: $(scripts/ui bar --query cpu_percent)"; exit 1; }
+echo "ok spacesd restart in theater mode shows the widgets again"
+
+# 7. Space 1, whose UUID macOS leaves empty.
+scripts/ui key alt+g
+scripts/ui until 'test "$(yabai -m query --spaces --space | jq -r "\"\(.index) \(.uuid)\"")" = "1 "' >/dev/null \
+  || { echo "expected space 1 without a UUID: $(scripts/ui yabai query --spaces --space)"; exit 1; }
+scripts/ui key shift+alt+f
+wait_theater 1
+scripts/ui key shift+alt+f
+wait_theater 0
+echo "ok theater works on space 1"

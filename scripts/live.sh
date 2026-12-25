@@ -5,12 +5,14 @@ set -euo pipefail
 
 MAIN="${LIVE_MAIN:-$(dirname "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --path-format=absolute --git-common-dir)")}"
 GIT_COMMON="$(git -C "$MAIN" rev-parse --path-format=absolute --git-common-dir)"
-# The commit the desktop was last brought up to, so each run applies only what changed since.
+# The commits the desktop may run parts of, one per line: the last one fully applied, then any whose apply did not finish.
 STAMP="$GIT_COMMON/live-commit"
 LOCK="$GIT_COMMON/land.lock"
 SERVICE="gui/$(id -u)/dev.zilly.spacesd"
 AGENTS="${LIVE_AGENTS:-$HOME/Library/LaunchAgents}"
 KUUKAN_CFG_DIR="${LIVE_CONFIG_DIR:-$HOME/.config/kuukan}"
+CONFIG_PATHS='config\.default\.json$|spacesd/scripts/merged-config\.sh$'
+SKHD_PATHS="^(skhd/|scripts/render-skhdrc\.sh$|$CONFIG_PATHS)"
 
 usage() {
   cat >&2 <<'EOF'
@@ -23,7 +25,10 @@ EOF
   exit 1
 }
 die() { echo "live: $*" >&2; exit 1; }
-record() { [[ -n "${LIVE_DRY:-}" ]] || echo "$1" >"$STAMP"; }
+record() {
+  [[ -n "${LIVE_DRY:-}" ]] && return 0
+  printf '%s\n' "$@" | awk '!seen[$0]++' >"$STAMP.new" && [[ -s "$STAMP.new" ]] && mv -f "$STAMP.new" "$STAMP" || die "cannot save $STAMP"
+}
 run() { if [[ -n "${LIVE_DRY:-}" ]]; then echo "would: $*"; else echo "+ $*"; "$@"; fi; }
 
 proc_lstart() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
@@ -83,35 +88,58 @@ clean() {
   [[ -z "$dirty" ]] || die "$MAIN has uncommitted changes, so someone is working in the live checkout:"$'\n'"$dirty"
 }
 
+# applied: the recorded commits, or nothing when there is no record or git no longer has one of them.
 applied() {
-  local sha
-  sha="$(cat "$STAMP" 2>/dev/null)" && git -C "$MAIN" cat-file -e "$sha^{commit}" 2>/dev/null && echo "$sha"
+  local sha shas
+  shas="$(cat "$STAMP" 2>/dev/null)" || return 0
+  for sha in $shas; do git -C "$MAIN" cat-file -e "$sha^{commit}" 2>/dev/null || return 0; done
+  echo "$shas"
 }
 
-check_spacesd_ax() {
+# check_spacesd: fails when the restarted daemon never answers, and warns when it lacks Accessibility.
+check_spacesd() {
   local bin="$MAIN/spacesd/bin/spacesd"
   [[ -x "$bin" ]] || return 0
-  local st="" i=0
-  while ((i < 20)); do
-    if st="$("$bin" -m status 2>/dev/null)" && grep -qE '\bax=[01]\b' <<<"$st"; then
-      break
+  # launchd holds back a daemon that ran for less than ThrottleInterval (5 s), so a start can take that long.
+  local st="" end=$((SECONDS + ${LIVE_STATUS_WAIT:-10}))
+  until st="$("$bin" -m status 2>/dev/null)" && grep -qE '\bax=[01]\b' <<<"$st"; do
+    if ((SECONDS >= end)); then
+      echo "live: spacesd does not answer after its restart, so spaces have no highlight or hotkeys; its log is /tmp/spacesd.err.log" >&2
+      return 1
     fi
     sleep 0.1
-    i=$((i + 1))
   done
   if grep -qE '\bax=0\b' <<<"$st"; then
-    echo "live: WARNING: spacesd does not have Accessibility permission (ax=0); pinned-app badges and full app activation are degraded." >&2
+    echo "live: WARNING: spacesd does not have Accessibility permission (ax=0); pinned-app badges and full app activation are degraded, and alt+f, Theater mode and moves to a smaller display cannot resize windows." >&2
     echo "live: Run: $bin -m axprompt" >&2
     echo "live: Then enable spacesd in System Settings > Privacy & Security > Device Control and Data Access (Accessibility)." >&2
   fi
 }
 
-# apply OLD NEW: brings the desktop from commit OLD to the checked-out NEW; an empty OLD applies everything.
-# It stops at the first step that fails, leaving the record of what the desktop is on unchanged.
+# changes OLD NEW: the files of NEW that differ from any commit in OLD; all of them for an empty OLD.
+changes() {
+  local sha
+  if [[ -z "$1" ]]; then git -C "$MAIN" ls-tree -r --name-only "$2"; return; fi
+  for sha in $1; do git -C "$MAIN" diff --name-only "$sha" "$2"; done
+}
+
+# check_link OLD NEW: runs before anything is applied, a dry run included, so a failure leaves nothing to undo.
+check_link() {
+  grep -qE "$SKHD_PATHS" <<<"$(changes "$1" "$2")" || return 0
+  # A commit without the renderer has skhd read its own skhd/skhdrc.
+  git -C "$MAIN" cat-file -e "$2:scripts/render-skhdrc.sh" 2>/dev/null || return 0
+  "$(dirname "${BASH_SOURCE[0]}")/check-skhd-link.sh" "$KUUKAN_CFG_DIR/skhdrc" "$MAIN" || die "nothing was applied; fix the link and run this again"
+}
+
+# apply OLD NEW: brings the desktop from the commits in OLD to the checked-out NEW; an empty OLD applies everything.
+# NEW joins the record before the first step and replaces it after the last, so a run that stops is redone or undone whole.
 apply() {
   local old=$1 new=$2 changed did="" spacesd_restarted=""
-  if [[ -n "$old" ]]; then changed="$(git -C "$MAIN" diff --name-only "$old" "$new")"; else changed="$(git -C "$MAIN" ls-files)"; fi
+  changed="$(changes "$old" "$new")"
   has() { grep -qE "$1" <<<"$changed"; }
+  # The null commit, which git never has, keeps an unknown OLD unknown until everything is applied.
+  # shellcheck disable=SC2086 # one argument per commit
+  record ${old:-0000000000000000000000000000000000000000} "$new"
 
   if [[ -z "${LIVE_DRY:-}" ]]; then
     mkdir -p "$KUUKAN_CFG_DIR"
@@ -148,12 +176,12 @@ apply() {
     did=1
   fi
   if [[ -n "$spacesd_restarted" && -z "${LIVE_DRY:-}" ]]; then
-    check_spacesd_ax
+    check_spacesd || return 1
   fi
-  if has '^(yabai/yabairc|config\.default\.json)$'; then run yabai --restart-service || return 1; did=1; fi
-  if has '^(sketchybar/|config\.default\.json$)'; then run sketchybar --reload || return 1; did=1; fi
+  if has "^(yabai/yabairc$|$CONFIG_PATHS)"; then run yabai --restart-service || return 1; did=1; fi
+  if has "^(sketchybar/|$CONFIG_PATHS)"; then run sketchybar --reload || return 1; did=1; fi
   # skhd watches ~/.config/skhd/skhdrc; regenerate if linked to kuukan's rendered skhdrc, then reload.
-  if has '^(skhd/|config\.default\.json$|scripts/render-skhdrc\.sh$)'; then
+  if has "$SKHD_PATHS"; then
     if [[ -x "$MAIN/scripts/render-skhdrc.sh" && -f "$MAIN/config.default.json" ]]; then
       run "$MAIN/scripts/render-skhdrc.sh" -o "$KUUKAN_CFG_DIR/skhdrc" || return 1
     fi
@@ -168,14 +196,12 @@ apply() {
 move() {
   local old new
   clean
-  old="$(applied || git -C "$MAIN" rev-parse HEAD)"
+  if [[ -s "$STAMP" ]]; then old="$(applied)"; else old="$(git -C "$MAIN" rev-parse HEAD)"; fi
   new="$(git -C "$MAIN" rev-parse "$1^{commit}")"
+  check_link "$old" "$new"
   [[ -n "${LIVE_DRY:-}" ]] || git -C "$MAIN" checkout -q "$@"
-  if ! apply "$old" "$new"; then
-    # Half applied counts as applied, so the way back undoes all of it.
-    record "$new"
-    die "the live checkout is on $(git -C "$MAIN" describe --all --always HEAD) but applying it failed; fix that, or return with: make -C $MAIN back"
-  fi
+  apply "$old" "$new" \
+    || die "the live checkout is on $(git -C "$MAIN" describe --all --always HEAD) but applying it failed; fix that and run this again, or return with: make -C $MAIN back"
 }
 
 case ${1:-} in
@@ -199,7 +225,10 @@ case ${1:-} in
     clean
     [[ "$(git -C "$MAIN" symbolic-ref --short -q HEAD || true)" == main ]] \
       || die "$MAIN is not on main (try in progress?); return with: make -C $MAIN back"
-    apply "$(applied || true)" "$(git -C "$MAIN" rev-parse HEAD)" || die "applying main failed; fix that and run it again"
+    old="$(applied)"
+    new="$(git -C "$MAIN" rev-parse HEAD)"
+    check_link "$old" "$new"
+    apply "$old" "$new" || die "applying main failed; fix that and run it again"
     ;;
   *) usage ;;
 esac

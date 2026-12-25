@@ -4,11 +4,14 @@
 #include "render.h"
 #include "bar.h"
 #include "ccm.h"
+#include "file.h"
 #include "skylight.h"
 #include "yabai_ipc.h"
 #include <dispatch/dispatch.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 static uint64_t g_prev_vis[8] = {0};
 static bool g_sync_scheduled = false;
@@ -19,31 +22,22 @@ struct mwin { uint32_t wid; char mirror[40]; char primary[40]; };
 static struct mwin g_mwins[MAX_WINDOWS];
 static int g_nmwins = 0;
 
-static char g_pairs_cache[4096];
 static int g_prev_ndisp = 0;
 static int g_connect_tries = 0;
-static int g_connect_need = 0;
+static int g_leftover_tries = 0;
 static int g_connect_phase = 0; // 0 = settle (clean/pull), 1 = create
 static int g_create_fails = 0;
 static bool g_disc_repass = false;
 static uint64_t g_reconfig_seq = 0;
+static uint64_t g_connect_gen = 0;
+
+#define ORPHAN_WAIT_MS 2000
+static uint64_t g_orphan_sid = 0;
+static bool g_orphan_busy = false;
+static bool g_order_unknown = false; // a move may have reached only one display, so positions do not say who pairs
 
 void mirror_init_displays(int ndisplays) { g_prev_ndisp = ndisplays; }
 bool mirror_busy(void) { return g_connecting || g_reconfig_pending; }
-
-static void snapshot_mirror_windows(void) {
-  rebuild_windows();
-  int n = 0;
-  for (int w = 0; w < g_nwin && n < MAX_WINDOWS; w++) {
-    int si = sp_by_sid(g_win[w].sid);
-    if (si < 0 || g_sp[si].display != 2 || g_sp[si].pair < 0) continue;
-    g_mwins[n].wid = g_win[w].wid;
-    memcpy(g_mwins[n].mirror, g_sp[si].uuid, 40);
-    memcpy(g_mwins[n].primary, g_sp[g_sp[si].pair].uuid, 40);
-    n++;
-  }
-  g_nmwins = n;
-}
 
 static void reconcile_stranded(void) {
   rebuild_spaces();
@@ -60,29 +54,111 @@ static void reconcile_stranded(void) {
   }
 }
 
-static void sweep_orphan_mirrors(void) {
-  if (g_connecting || g_reconfig_pending || g_ndisplays < 2) return;
-  int d1g = 0, d2 = 0;
-  for (int i = 0; i < g_nsp; i++) {
-    if (g_sp[i].display == 1 && g_sp[i].mc > PINNED) d1g++;
-    if (g_sp[i].display == 2) d2++;
-  }
-  if (d2 <= d1g) return;
+// False if there is a file that cannot be read.
+static bool read_pairs_file(char* buf, size_t cap) {
+  FILE* f = fopen(g_pairs_path, "r");
+  bool ok = f || errno == ENOENT;
+  buf[f ? fread(buf, 1, cap - 1, f) : 0] = '\0';
+  if (f) fclose(f);
+  return ok;
+}
+
+static int load_pairs(struct space_pair* out) {
+  char buf[8192];
+  read_pairs_file(buf, sizeof(buf));
+  return pairs_parse(buf, out, MAX_SPACES);
+}
+
+static void write_pairs(const struct space_pair* pairs, int n) {
+  char buf[8192] = "", old[8192];
+  size_t off = 0;
+  for (int k = 0; k < n; k++) pairs_append(buf, sizeof(buf), &off, pairs[k].mirror, pairs[k].primary);
+  bool known = read_pairs_file(old, sizeof(old));
+  if (!known || (strcmp(buf, old) != 0 && !file_replace(g_pairs_path, buf)))
+    logln("mirror: cannot %s %s: %s", known ? "save" : "read", g_pairs_path, strerror(errno));
+}
+
+int mirror_on_record(int p) {
+  struct space_pair pairs[MAX_SPACES];
+  return g_ndisplays < 2 ? -1 : recorded_mirror(g_sp, g_nsp, pairs, load_pairs(pairs), p);
+}
+
+bool mirrors_swapped(void) {
+  struct space_pair pairs[MAX_SPACES];
+  return pairs_swapped(g_sp, g_nsp, pairs, load_pairs(pairs));
+}
+
+static void snapshot_mirror_windows(void) {
+  struct space_pair pairs[MAX_SPACES];
+  int npairs = load_pairs(pairs), n = 0;
   rebuild_windows();
-  for (int i = 0; i < g_nsp; i++) {
-    if (g_sp[i].display == 2 && g_sp[i].pair < 0 && win_on_sid(g_sp[i].sid) == 0) {
-      char err[128] = "";
-      logln("sweep: destroying orphan D2 space mc%d %.8s", g_sp[i].mc, g_sp[i].uuid);
-      destroy_space(i, err, sizeof(err));
-      return;
-    }
+  for (int w = 0; w < g_nwin && n < MAX_WINDOWS; w++) {
+    int si = sp_by_sid(g_win[w].sid);
+    if (si < 0 || g_sp[si].display != 2 || g_sp[si].fullscreen) continue;
+    const char* primary = g_sp[si].pair >= 0 ? g_sp[g_sp[si].pair].uuid : NULL;
+    for (int k = 0; k < npairs; k++)
+      if (strcmp(pairs[k].mirror, g_sp[si].uuid) == 0) primary = pairs[k].primary;
+    if (!primary) continue;
+    g_mwins[n].wid = g_win[w].wid;
+    memcpy(g_mwins[n].mirror, g_sp[si].uuid, 40);
+    memcpy(g_mwins[n].primary, primary, 40);
+    n++;
   }
+  g_nmwins = n;
+}
+
+static int find_orphan(void) {
+  if (g_connecting || g_reconfig_pending || g_order_unknown || g_ndisplays < 2) return -1;
+  int mirrors;
+  if (count_workspaces(g_sp, g_nsp, &mirrors) >= mirrors) return -1;
+  struct space_pair pairs[MAX_SPACES];
+  return orphan_mirror(g_sp, g_nsp, pairs, load_pairs(pairs));
+}
+
+static void remove_orphan(uint64_t sid) {
+  if (g_orphan_sid != sid) return;
+  int o = -1;
+  for (int t = 0; t < 4; t++) {
+    if (t) usleep(50000);
+    rebuild_spaces();
+    o = find_orphan();
+    if (o < 0 || g_sp[o].sid != sid) { g_orphan_sid = 0; return; }
+  }
+  char err[128] = "";
+  int i = spare_space(sid, err, sizeof(err));
+  if (i >= 0) {
+    logln("sweep: destroying orphan mirror mc%d %.8s", g_sp[i].mc, g_sp[i].uuid);
+    g_orphan_sid = 0;
+    if (destroy_space(i, err, sizeof(err))) schedule_sync();
+    else logln("sweep: %s", err);
+    return;
+  }
+  logln("sweep: orphan mirror %.8s %s", g_sp[o].uuid, err);
+  g_orphan_busy = win_on_sid(sid) > 0;
+  if (!g_orphan_busy && !name_for_uuid(g_sp[o].uuid)) { g_orphan_sid = 0; return; } // unclear for now, so look again
+  // Spaces pair by position, so an orphan that stays must not come before the mirrors in use.
+  i = sp_by_sid(sid);
+  int last = last_space_on(g_sp, g_nsp, 2);
+  if (i >= 0 && last >= 0 && last != i && !reorder_space(i, last, err, sizeof(err))) logln("sweep: %s", err);
+}
+
+// A mirror whose recorded workspace is gone. It must still be so after a pause: lists are incomplete in transitions.
+static void sweep_orphan_mirrors(void) {
+  int o = find_orphan();
+  if (o < 0) { g_orphan_sid = 0; return; }
+  uint64_t sid = g_sp[o].sid;
+  if (g_orphan_sid == sid && !(g_orphan_busy && win_on_sid(sid) == 0)) return;
+  g_orphan_sid = sid;
+  g_orphan_busy = false;
+  spacesd_after_ms(ORPHAN_WAIT_MS, ^{ remove_orphan(sid); });
 }
 
 // Instant display-content switch on the far display via SA 0x02 (focus-free).
 static void mirror_check(void) {
   int d1 = visible_on_display(1), d2 = visible_on_display(2);
   if (d1 < 0 || d2 < 0) return;
+  // A resync must not throw a fullscreen window off the other display; cmd_focus switches both by itself.
+  if (g_sp[d1].fullscreen || g_sp[d2].fullscreen) return;
   if (g_sp[d1].pair == d2) return;
 
   uint64_t active = SLSGetActiveSpace(g_cid);
@@ -98,26 +174,77 @@ static void mirror_check(void) {
     logln("mirror: sa switch failed (scripting addition down?)");
 }
 
-void mirrors_persist(void) {
-  if (g_ndisplays < 2 || g_connecting || g_reconfig_pending) return;
-  char buf[4096];
-  buf[0] = '\0';
-  size_t off = 0;
-  for (int i = 0; i < g_nsp && off < sizeof(buf) - 96; i++) {
-    if (g_sp[i].display == 1 && g_sp[i].pair >= 0) {
-      buf_appendf(buf, sizeof(buf), &off, "%s %s\n",
-                  g_sp[g_sp[i].pair].uuid, g_sp[i].uuid);
+static struct space_pair pair_of(int primary) {
+  struct space_pair p;
+  memcpy(p.mirror, g_sp[g_sp[primary].pair].uuid, sizeof(p.mirror));
+  memcpy(p.primary, g_sp[primary].uuid, sizeof(p.primary));
+  return p;
+}
+
+// Pairs are by position, so they are recorded only while every workspace has its mirror and no mirror is a user's space;
+// otherwise the last good record stays, which is what identifies a mirror later. -1 if the record is to stay as it is.
+static int pairs_to_record(struct space_pair* pairs) {
+  if (g_ndisplays < 2 || g_connecting || g_reconfig_pending || g_order_unknown || !spaces_sound(g_sp, g_nsp)) return -1;
+  int n = load_pairs(pairs), kept = 0, mirrors;
+  if (pairs_swapped(g_sp, g_nsp, pairs, n)) return -1;
+  if (count_workspaces(g_sp, g_nsp, &mirrors) != mirrors) {
+    // A mirror the user dragged to display 1 is a workspace from then on.
+    for (int k = 0; k < n; k++) {
+      int m = sp_by_uuid(pairs[k].mirror);
+      if (g_prev_ndisp < 2 || m < 0 || g_sp[m].display != 1) pairs[kept++] = pairs[k];
     }
+    return kept < n ? kept : -1;
   }
-  if (strcmp(buf, g_pairs_cache) == 0) return;
-  snprintf(g_pairs_cache, sizeof(g_pairs_cache), "%s", buf);
-  char tmp[560];
-  snprintf(tmp, sizeof(tmp), "%s.tmp", g_pairs_path);
-  FILE* f = fopen(tmp, "w");
-  if (!f) return;
-  fputs(buf, f);
-  fclose(f);
-  rename(tmp, g_pairs_path);
+  if (!names_known()) return -1;
+  for (int i = 0; i < g_nsp; i++)
+    if (g_sp[i].display == 2 && name_for_uuid(g_sp[i].uuid)) return -1;
+  int m = 0;
+  bool same = true;
+  for (int i = 0; i < g_nsp; i++) {
+    if (g_sp[i].display != 1 || g_sp[i].pair < 0) continue;
+    struct space_pair p = pair_of(i);
+    same = same && m < n && strcmp(p.mirror, pairs[m].mirror) == 0 && strcmp(p.primary, pairs[m].primary) == 0;
+    pairs[m++] = p;
+  }
+  return same && m == n ? -1 : m;
+}
+
+void mirrors_persist(void) {
+  struct space_pair pairs[MAX_SPACES];
+  if (pairs_to_record(pairs) < 0 || !settled_spaces()) return;
+  int n = pairs_to_record(pairs);
+  if (n >= 0) write_pairs(pairs, n);
+}
+
+static void repair_mirror_order(int tries) {
+  if (mirror_busy() || !settled_spaces()) {
+    spacesd_after_ms(1000, ^{ repair_mirror_order(tries); });
+    return;
+  }
+  if (g_ndisplays < 2) { g_order_unknown = false; return; }
+  if (yabai_display_count() < 2) {
+    // Each question to a hung yabai blocks this queue for its whole timeout.
+    spacesd_after_ms(tries < 3 ? 3000 : 60000, ^{ repair_mirror_order(tries + 1); });
+    return;
+  }
+  struct space_pair pairs[MAX_SPACES];
+  int from, to;
+  if (misplaced_mirror(g_sp, g_nsp, pairs, load_pairs(pairs), &from, &to)) {
+    char err[128] = "";
+    logln("mirror order: moving mc%d to mc%d", g_sp[from].mc, g_sp[to].mc);
+    if (!reorder_space(from, to, err, sizeof(err))) logln("mirror order: %s", err);
+    spacesd_after_ms(tries < 60 ? 300 : 60000, ^{ repair_mirror_order(tries + 1); });
+    return;
+  }
+  g_order_unknown = false;
+  full_resync("mirror order");
+  mirrors_persist();
+}
+
+void mirror_order_unknown(void) {
+  if (g_ndisplays < 2 || g_order_unknown) return;
+  g_order_unknown = true;
+  spacesd_after_ms(300, ^{ repair_mirror_order(0); });
 }
 
 void sync_now(void) {
@@ -186,85 +313,122 @@ void full_resync(const char* why) {
   }
 }
 
+// The pair file is not rewritten until a connect is done, so mirrors are added to it as they come: an unplug before
+// then still finds them and removes them.
+static void remember_mirror(struct space_pair p) {
+  struct space_pair pairs[MAX_SPACES + 1];
+  int n = load_pairs(pairs);
+  for (int k = 0; k < n; k++)
+    if (strcmp(pairs[k].mirror, p.mirror) == 0) return;
+  pairs[n++] = p;
+  write_pairs(pairs, n);
+}
+
+// For a mirror that is about to be D2's last space.
+static void remember_new_mirror(const char* uuid) {
+  struct space_pair p = {.primary = "-"};
+  bool settled = settled_spaces();
+  for (int i = 0; settled && i < g_nsp; i++)
+    if (g_sp[i].display == 1 && g_sp[i].pair >= 0) p = pair_of(i);
+  memcpy(p.mirror, uuid, sizeof(p.mirror));
+  remember_mirror(p);
+}
+
+void mirrors_remember(void) {
+  if (g_order_unknown || !names_known() || !settled_spaces() || g_ndisplays < 2 || mirrors_swapped()) return;
+  struct space_pair pairs[MAX_SPACES], found[MAX_SPACES];
+  int n = load_pairs(pairs), nfound = 0;
+  for (int i = 0; i < g_nsp; i++) {
+    if (g_sp[i].display != 2 || g_sp[i].pair < 0) continue;
+    int k = 0;
+    while (k < n && strcmp(pairs[k].mirror, g_sp[i].uuid) != 0) k++;
+    if (k == n) found[nfound++] = pair_of(g_sp[i].pair);
+  }
+  for (int k = 0; k < nfound; k++) {
+    // With windows or a name it may be a space the user put there.
+    char why[128];
+    int i = sp_by_uuid(found[k].mirror);
+    if (i >= 0 && spare_space(g_sp[i].sid, why, sizeof(why)) >= 0) remember_mirror(found[k]);
+  }
+}
+
 static bool create_d2_space_at_end(void) {
-  char snap[MAX_SPACES][40];
-  int snap_n = g_nsp;
-  for (int i = 0; i < g_nsp; i++) memcpy(snap[i], g_sp[i].uuid, 40);
+  struct sid_set seen;
+  snapshot_spaces(&seen);
   char err[128] = "";
   if (!yabai_cmdf(err, sizeof(err), "space --create")) {
     logln("mirror connect: create failed: %s", err);
     return false;
   }
-  int nu = -1;
-  for (int tries = 0; tries < 15 && nu < 0; tries++) {
-    wait_rebuild();
-    nu = find_new_space(snap, snap_n);
-  }
+  int nu = wait_new_space(&seen);
   if (nu < 0) { logln("mirror connect: new space not found"); return false; }
+  uint64_t sid = g_sp[nu].sid;
   char u[40];
   memcpy(u, g_sp[nu].uuid, 40);
   if (g_sp[nu].display != 2) {
-    if (!yabai_agrees(nu)) {
-      logln("mirror connect: move to d2 failed: yabai out of sync");
-    } else if (!yabai_cmdf(err, sizeof(err), "space %d --display 2", g_sp[nu].mc)) {
-      logln("mirror connect: move to d2 failed: %s", err);
-    }
+    if (!carry_space(nu, 2, err, sizeof(err))) logln("mirror connect: move to d2 failed: %s", err);
     wait_rebuild();
-    nu = sp_by_uuid(u);
+    nu = find_space(sid);
   }
-  if (nu < 0 || g_sp[nu].display != 2) {
-    if (nu >= 0) {
-      logln("mirror connect: stray on d%d, destroying it", g_sp[nu].display);
-      destroy_space(nu, err, sizeof(err));
-    }
+  if (nu < 0) return false;
+  if (g_sp[nu].display != 2) {
+    // yabai may still carry out a command it did not answer; recorded, the space is cleaned up once yabai answers.
+    if (yabai_silent()) { remember_new_mirror(u); return false; }
+    logln("mirror connect: stray on d%d, destroying it", g_sp[nu].display);
+    nu = spare_space(sid, err, sizeof(err));
+    if (nu < 0 || !destroy_space(nu, err, sizeof(err))) logln("mirror connect: %s", err);
     return false;
   }
-  int last = -1;
-  for (int i = 0; i < g_nsp; i++)
-    if (g_sp[i].display == 2 && (last < 0 || g_sp[i].mc > g_sp[last].mc)) last = i;
-  if (last >= 0 && last != nu && yabai_agrees(nu) && yabai_agrees(last))
-    yabai_cmdf(err, sizeof(err), "space %d --move %d", g_sp[nu].mc, g_sp[last].mc);
+  remember_new_mirror(u);
+  nu = find_space(sid);
+  int last = last_space_on(g_sp, g_nsp, 2);
+  if (nu >= 0 && last >= 0 && last != nu &&!reorder_space(nu, last, err, sizeof(err))) logln("mirror connect: %s", err);
   return true;
 }
 
 static int user_space_on_d2(void) {
-  char known[MAX_SPACES][40];
-  int nk = 0;
-  FILE* f = fopen(g_pairs_path, "r");
-  if (f) {
-    char pr[40];
-    while (nk < MAX_SPACES && fscanf(f, "%39s %39s", known[nk], pr) == 2) nk++;
-    fclose(f);
-  }
-  rebuild_windows();
+  struct space_pair known[MAX_SPACES];
+  int nk = load_pairs(known);
   for (int i = 0; i < g_nsp; i++) {
-    if (g_sp[i].display != 2) continue;
+    if (g_sp[i].display != 2 || g_sp[i].fullscreen) continue;
     if (name_for_uuid(g_sp[i].uuid)) return i;
     bool mirror = false;
     for (int k = 0; k < nk; k++)
-      if (strcmp(known[k], g_sp[i].uuid) == 0) mirror = true;
-    if (!mirror && win_on_sid(g_sp[i].sid) > 0) return i;
+      if (strcmp(known[k].mirror, g_sp[i].uuid) == 0) mirror = true;
+    // One answer about its windows can be empty by mistake.
+    for (int t = 0; t < 2 && !mirror; t++) {
+      if (t) usleep(30000);
+      rebuild_windows();
+      if (win_on_sid(g_sp[i].sid) > 0) return i;
+    }
   }
   return -1;
 }
 
 static void mirror_connect_step(void);
 static void schedule_connect_step(int ms) {
-  spacesd_after_ms(ms, ^{ mirror_connect_step(); });
+  uint64_t gen = g_connect_gen;
+  spacesd_after_ms(ms, ^{ if (gen == g_connect_gen) mirror_connect_step(); });
+}
+
+static void end_connect(const char* why) {
+  g_connect_gen++;
+  g_leftover_tries = 0;
+  g_connect_phase = 0;
+  g_create_fails = 0;
+  g_connecting = false;
+  if (why) full_resync(why);
 }
 
 static void mirror_connect_step(void) {
   g_connecting = true;
-  rebuild_spaces();
+  bool settled = settled_spaces();
   if (g_connect_tries++ > 120) {
     logln("mirror connect: gave up");
-    g_connect_need = 0;
-    g_connect_phase = 0;
-    g_connecting = false;
-    full_resync("connect-gaveup");
+    end_connect("connect-gaveup");
     return;
   }
-  if (g_ndisplays < 2) { schedule_connect_step(500); return; }
+  if (!settled || g_ndisplays < 2) { schedule_connect_step(500); return; }
 
   int ydc = yabai_display_count();
   if (ydc < 2) {
@@ -273,29 +437,38 @@ static void mirror_connect_step(void) {
     return;
   }
 
-  FILE* f = fopen(g_pairs_path, "r");
-  if (f) {
-    char m[40], pr[40];
-    while (fscanf(f, "%39s %39s", m, pr) == 2) {
-      int mi = sp_by_uuid(m), pi = sp_by_uuid(pr);
-      if (mi < 0 || g_sp[mi].display != 1 || name_for_uuid(m)) continue;
-      char err[128] = "";
-      rebuild_windows();
-      if (pi >= 0) {
-        for (int w = 0; w < g_nwin; w++)
-          if (g_win[w].sid == g_sp[mi].sid) move_window(g_win[w].wid, pi);
-      }
-      logln("mirror connect: cleaning leftover mirror mc%d", g_sp[mi].mc);
-      destroy_space(mi, err, sizeof(err));
-      fclose(f);
+  struct space_pair pairs[MAX_SPACES];
+  int npairs = load_pairs(pairs);
+  if (pairs_swapped(g_sp, g_nsp, pairs, npairs)) {
+    logln("mirror connect: the displays have traded places, leaving every space as it is");
+    end_connect("displays swapped");
+    return;
+  }
+  for (int k = 0; k < npairs; k++) {
+    int mi = sp_by_uuid(pairs[k].mirror), pi = sp_by_uuid(pairs[k].primary);
+    if (mi < 0 || g_sp[mi].display != 1 || name_for_uuid(pairs[k].mirror)) continue;
+    if (pi >= 0 && g_sp[pi].display == 2) continue; // the user made these two trade places
+    char err[128] = "";
+    uint64_t sid = g_sp[mi].sid;
+    rebuild_windows();
+    if (pi >= 0) {
+      for (int w = 0; w < g_nwin; w++)
+        if (g_win[w].sid == sid) move_window(g_win[w].wid, pi);
+    }
+    mi = spare_space(sid, err, sizeof(err));
+    if (mi >= 0) logln("mirror connect: cleaning leftover mirror mc%d", g_sp[mi].mc);
+    if (mi >= 0 && destroy_space(mi, err, sizeof(err))) {
       schedule_connect_step(250);
       return;
     }
-    fclose(f);
+    logln("mirror connect: leftover mirror %.8s: %s", pairs[k].mirror, err);
+    // One that cannot be emptied becomes a workspace like any other instead of holding up the connect.
+    if (g_leftover_tries++ < 10 || !settled_spaces()) { schedule_connect_step(500); return; }
   }
 
   int d1 = 0, d2 = 0;
   for (int i = 0; i < g_nsp; i++) {
+    if (g_sp[i].fullscreen) continue;
     if (g_sp[i].display == 1) d1++;
     if (g_sp[i].display == 2) d2++;
   }
@@ -305,52 +478,32 @@ static void mirror_connect_step(void) {
     if (pull >= 0) {
       char err[128] = "";
       logln("mirror connect: pulling d2 mc%d home (d2=%d)", g_sp[pull].mc, d2);
-      if (!yabai_agrees(pull)) {
-        logln("mirror connect: pull failed: yabai out of sync");
-      } else if (!yabai_cmdf(err, sizeof(err), "space %d --display 1", g_sp[pull].mc)) {
-        logln("mirror connect: pull failed: %s", err);
-      }
+      if (!carry_space(pull, 1, err, sizeof(err))) logln("mirror connect: pull failed: %s", err);
       schedule_connect_step(250);
       return;
     }
   }
-  if (g_connect_phase == 0) {
-    g_connect_phase = 1;
-    g_connect_need = d1 - PINNED;
-    if (g_connect_need > 16) {
-      logln("mirror connect: need=%d exceeds sanity cap, aborting", g_connect_need);
-      g_connect_need = 0;
-      g_connect_phase = 0;
-      g_connecting = false;
-      full_resync("connect-abort");
-      return;
-    }
-    if (g_connect_need <= 0) {
-      g_connecting = false;
-      full_resync("mirror connect");
-      return;
-    }
+  // Counted anew each step, because alt+n and alt+w work during a connect.
+  int need = d1 - PINNED;
+  if (need > 16) {
+    logln("mirror connect: need=%d exceeds sanity cap, aborting", need);
+    end_connect("connect-abort");
+    return;
   }
-  if (d2 < g_connect_need) {
-    logln("mirror connect: creating mirror %d/%d", d2 + 1, g_connect_need);
+  g_connect_phase = 1;
+  mirrors_remember();
+  if (d2 < need) {
+    logln("mirror connect: creating mirror %d/%d", d2 + 1, need);
     if (!create_d2_space_at_end() && ++g_create_fails >= 5) {
       logln("mirror connect: %d consecutive create failures, aborting", g_create_fails);
-      g_connect_need = 0;
-      g_connect_phase = 0;
-      g_create_fails = 0;
-      g_connecting = false;
-      full_resync("connect-abort");
+      end_connect("connect-abort");
       return;
     }
     schedule_connect_step(300);
     return;
   }
-  logln("mirror connect: complete (%d pairs)", g_connect_need);
-  g_connect_need = 0;
-  g_connect_phase = 0;
-  g_create_fails = 0;
-  g_connecting = false;
-  full_resync("mirror connect");
+  logln("mirror connect: complete (%d pairs)", need);
+  end_connect("mirror connect");
   mirrors_persist();
 }
 
@@ -363,22 +516,29 @@ static void log_layout(const char* tag) {
 }
 
 void mirror_disconnect(void) {
-  FILE* f = fopen(g_pairs_path, "r");
-  if (!f) {
-    logln("mirror disconnect: no pair file, leaving spaces");
+  end_connect(NULL);
+  struct space_pair pairs[MAX_SPACES];
+  int npairs = load_pairs(pairs);
+  if (npairs == 0) {
+    logln("mirror disconnect: no pairs recorded, leaving spaces");
     full_resync("disconnect");
     return;
   }
   log_layout("disc-before");
-  char m[40], pr[40];
+  bool unplugged = g_prev_ndisp >= 2 && g_ndisplays < 2;
   char err[128] = "";
-  int destroyed = 0, deferred = 0;
-  char keep[MAX_SPACES][82];
-  int nkeep = 0;
-  while (fscanf(f, "%39s %39s", m, pr) == 2) {
-    if (sp_by_uuid(m) < 0) {
+  int destroyed = 0, deferred = 0, nkeep = 0;
+  for (int k = 0; k < npairs; k++) {
+    struct space_pair pair = pairs[k];
+    const char *m = pair.mirror, *pr = pair.primary;
+    // Plugged in again meanwhile, so the mirrors are needed.
+    if (sp_by_uuid(m) < 0 || (unplugged && g_ndisplays >= 2)) {
       deferred++;
-      if (nkeep < MAX_SPACES) snprintf(keep[nkeep++], 82, "%s %s", m, pr);
+      pairs[nkeep++] = pair;
+      continue;
+    }
+    if (name_for_uuid(m)) {
+      logln("mirror disconnect: %.8s has a name, keeping it as a workspace", m);
       continue;
     }
     for (int pass = 0; pass < 6; pass++) {
@@ -396,38 +556,30 @@ void mirror_disconnect(void) {
       if (!moved) break;
       wait_rebuild();
     }
-    rebuild_windows();
     int mi = sp_by_uuid(m);
-    if (mi < 0) continue;
-    if (win_on_sid(g_sp[mi].sid) > 0) {
-      logln("mirror disconnect: %.8s still holds windows, deferring", m);
+    if (mi >= 0) mi = spare_space(g_sp[mi].sid, err, sizeof(err));
+    else snprintf(err, sizeof(err), "not listed");
+    if (mi < 0) {
+      logln("mirror disconnect: %.8s %s, deferring", m, err);
       deferred++;
-      if (nkeep < MAX_SPACES) snprintf(keep[nkeep++], 82, "%s %s", m, pr);
+      pairs[nkeep++] = pair;
       continue;
     }
     if (destroy_space(mi, err, sizeof(err))) {
       destroyed++;
     } else {
       logln("mirror disconnect: destroy failed: %s", err);
-      if (nkeep < MAX_SPACES) snprintf(keep[nkeep++], 82, "%s %s", m, pr);
+      deferred++;
+      pairs[nkeep++] = pair;
     }
   }
-  fclose(f);
-  char tmp[560];
-  snprintf(tmp, sizeof(tmp), "%s.tmp", g_pairs_path);
-  FILE* o = fopen(tmp, "w");
-  if (o) {
-    for (int i = 0; i < nkeep; i++) fprintf(o, "%s\n", keep[i]);
-    fclose(o);
-    rename(tmp, g_pairs_path);
-    g_pairs_cache[0] = '\0';
-  }
+  write_pairs(pairs, nkeep);
   logln("mirror disconnect: destroyed %d, deferred %d", destroyed, deferred);
   log_layout("disc-after");
   if (deferred > 0 && !g_disc_repass) {
     g_disc_repass = true;
     spacesd_after_ms(2500, ^{
-      if (g_ndisplays < 2) mirror_disconnect();
+      if (settled_spaces() && g_ndisplays < 2 && !mirror_busy()) mirror_disconnect();
       g_disc_repass = false;
     });
   }
@@ -438,42 +590,40 @@ void mirror_disconnect(void) {
 static void start_connect(const char* why) {
   if (g_connecting) { logln("%s: connect already running", why); return; }
   logln("%s: starting mirror connect", why);
-  g_connect_tries = 0;
-  g_connect_need = 0;
-  g_connect_phase = 0;
-  g_create_fails = 0;
-  mirror_connect_step();
+  mirror_connect_manual();
 }
 
 void mirror_connect_manual(void) {
+  end_connect(NULL);
   g_connect_tries = 0;
-  g_connect_need = 0;
-  g_connect_phase = 0;
-  g_create_fails = 0;
   mirror_connect_step();
 }
 
 // Trailing 1.5s debounce coalesces display cable/power-on flaps into one decision.
-void on_display_reconfig(CGDirectDisplayID did,
-                         CGDisplayChangeSummaryFlags flags,
-                         void* user) {
-  (void)did; (void)flags; (void)user;
-  g_reconfig_pending = true;
-  uint64_t seq = ++g_reconfig_seq;
+static void displays_changed(uint64_t seq) {
   spacesd_after_ms(1500, ^{
     if (seq != g_reconfig_seq) return;
+    if (!settled_spaces()) { displays_changed(seq); return; }
     g_reconfig_pending = false;
-    rebuild_spaces();
-    if (g_ndisplays < 2 && g_prev_ndisp >= 2) {
+    int ndisplays = g_ndisplays; // the steps below read the list again, one answer at a time
+    if (ndisplays < 2 && g_prev_ndisp >= 2) {
       logln("display removed: starting mirror disconnect");
       mirror_disconnect();
-    } else if (g_ndisplays >= 2) {
+    } else if (ndisplays >= 2) {
       if (g_prev_ndisp >= 2) reconcile_stranded();
       start_connect(g_prev_ndisp < 2 ? "display connected"
                                      : "display reconfigured");
     } else {
       full_resync("display reconfig");
     }
-    g_prev_ndisp = g_ndisplays;
+    g_prev_ndisp = ndisplays;
   });
+}
+
+void on_display_reconfig(CGDirectDisplayID did,
+                         CGDisplayChangeSummaryFlags flags,
+                         void* user) {
+  (void)did; (void)flags; (void)user;
+  g_reconfig_pending = true;
+  displays_changed(++g_reconfig_seq);
 }

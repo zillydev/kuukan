@@ -192,7 +192,7 @@ void autofocus_window_event(pid_t pid, uint32_t wid, const char* kind) {
   if (kind && wid != 0) {
     if (strcmp(kind, "destroyed") == 0 || strcmp(kind, "miniaturized") == 0)
       departing_add(wid);
-    else if (strcmp(kind, "created") == 0)
+    else if (strcmp(kind, "created") == 0 || strcmp(kind, "deminiaturized") == 0)
       departing_remove(wid);
   }
   uint64_t sid = SLSGetActiveSpace(g_cid);

@@ -2,19 +2,9 @@
 
 # ===== Configuration =====
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-DEFAULT_CFG="$SCRIPT_DIR/../config.default.json"
-[[ -f "$DEFAULT_CFG" ]] || DEFAULT_CFG="$HOME/.config/kuukan/config.default.json"
-USER_CFG="${KUUKAN_CONFIG:-$HOME/.config/kuukan/config.json}"
-
-if [[ -f "$USER_CFG" && -f "$DEFAULT_CFG" ]]; then
-  CFG="$(jq -s '.[0] * .[1]' "$DEFAULT_CFG" "$USER_CFG")"
-elif [[ -f "$DEFAULT_CFG" ]]; then
-  CFG="$(cat "$DEFAULT_CFG")"
-elif [[ -f "$USER_CFG" ]]; then
-  CFG="$(cat "$USER_CFG")"
-else
-  CFG='{}'
-fi
+MERGED_CFG="$SCRIPT_DIR/../spacesd/scripts/merged-config.sh"
+[[ -x "$MERGED_CFG" ]] || MERGED_CFG="$HOME/.config/kuukan/spacesd/scripts/merged-config.sh"
+CFG="$("$MERGED_CFG")"
 
 {
   IFS= read -r FONT

@@ -32,7 +32,8 @@ link() {
   scripts/ui run "rm -f /tmp/sl-trace; open http://127.0.0.1:8765/$page.html"
   scripts/ui until --timeout 30 "yabai -m query --windows --window | jq -e '.app == \"Microsoft Edge\" and .space == $space and (.title | startswith(\"sl-$page\"))'" >/dev/null \
     || { echo "$page: no focused Edge window showing it on space $space: $(scripts/ui run 'yabai -m query --windows | jq -c ".[] | {app, space, title}"')"; exit 1; }
-  scripts/ui until "last=\"\$(log show --last 1m --predicate 'subsystem == \"dev.zilly.kuukan.spacelink\"' | tail -1)\"; grep -q '\\] $route for 1 link' <<<\"\$last\"" \
+  # One `log show` can take over 5 s on a busy host.
+  scripts/ui until --timeout 45 "last=\"\$(log show --last 1m --predicate 'subsystem == \"dev.zilly.kuukan.spacelink\"' | tail -1)\"; grep -q '\\] $route for 1 link' <<<\"\$last\"" \
     || { echo "$page: SpaceLink did not route it as $route: $(scripts/ui run "log show --last 1m --predicate 'subsystem == \"dev.zilly.kuukan.spacelink\"' | tail -3")"; exit 1; }
   scripts/ui run 'test ! -s /tmp/sl-trace' >/dev/null || { echo "$page: the Space changed: $(scripts/ui run 'tr "\n" " " </tmp/sl-trace')"; exit 1; }
 }

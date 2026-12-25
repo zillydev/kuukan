@@ -125,7 +125,7 @@ Everything else stays unobtrusive in the notch-aware bar until you click it: Mar
                ├── SkyLight + NSWorkspace  ◄── space, window & display events
                ├── Mach CLI wire           ──► stock SketchyBar (space.* & app.*)
                ├── Unix socket + SA socket ──► stock yabai & Dock scripting addition
-               └── Accessibility           ──► pinned-app focus & Dock badges
+               └── Accessibility           ──► pinned-app focus, window frames & Dock badges
 ```
 
 See [docs/specs/2026-08-30-spacesd-design.md](docs/specs/2026-08-30-spacesd-design.md), [docs/spacesd-invariants.md](docs/spacesd-invariants.md), [docs/specs/2026-12-05-spacelink-design.md](docs/specs/2026-12-05-spacelink-design.md), and [docs/specs/2026-12-13-theater-mode-design.md](docs/specs/2026-12-13-theater-mode-design.md) for architecture and invariants.
@@ -188,7 +188,7 @@ Edit **`~/.config/kuukan/config.json`** and run:
 make apply
 ```
 
-`~/.config/kuukan/config.json` is deep-merged on top of [`config.default.json`](config.default.json) (objects merge recursively; arrays replace the default array), so you only need to specify the keys you want to override.
+`~/.config/kuukan/config.json` is deep-merged on top of [`config.default.json`](config.default.json) (objects merge recursively; arrays replace the default array), so you only need to specify the keys you want to override. A value of the wrong type is left out and named by `make apply`; a file that is not valid JSON makes it stop.
 
 ### Example `~/.config/kuukan/config.json`
 
@@ -256,7 +256,7 @@ Each entry in `widgets.todos` reads a Markdown checklist with optional `## Doing
 
 ## Development & Testing
 
-- **`make test`** — runs `scripts/check` policy rules, `config.default.json` validation, `skhd/skhdrc` sync check, `bash -n`, `shellcheck -S warning`, Swift typecheck (`-warnings-as-errors`), `spacesd` `-Werror` syntax check, SpaceLink unit tests, `spacesd` unit + dual-display mirror/render replay tests (under ASan + UBSan), `scripts/live_test.sh`, and `scripts/tests/land_test.sh`.
+- **`make test`** — runs `scripts/check` policy rules, `config.default.json` validation, `skhd/skhdrc` sync check, `bash -n`, `shellcheck -S warning`, Swift typecheck (`-warnings-as-errors`), `spacesd` `-Werror` syntax check, SpaceLink unit tests, `spacesd` unit, dual-display mirror/render replay and fake-desktop tests (under ASan + UBSan), `scripts/live_test.sh`, and the scripts in `scripts/tests/`.
 - **Headless macOS VM tests (`make agent` / `make proofs`)** — optional end-to-end verification in a headless [Tart](https://github.com/cirruslabs/tart) macOS VM running real `yabai` + scripting addition + `spacesd` + `skhd` + `sketchybar` without touching your host desktop. See [docs/agent-vm.md](docs/agent-vm.md).
 
 ## License

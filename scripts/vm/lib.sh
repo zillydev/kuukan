@@ -82,20 +82,20 @@ vm_running() {
 # guest_exec TIMEOUT_S < script: runs the script in the guest as the logged-in user, prints its output,
 # returns its exit code (124 on timeout).
 guest_exec() {
-  local timeout=${1:-60} id i
+  local timeout=${1:-60} id i rc=""
   id="c$(date +%s)$RANDOM"
   # Every command counts as use: a VM nobody drives for a while is stopped (agent-app.sh reap).
   : >"$STATE/used"
   { echo "#timeout $timeout"; cat; } >"$SHARE/q/$id.tmp" && mv "$SHARE/q/$id.tmp" "$SHARE/q/$id.sh"
   # The runner ends the job at the timeout; the margin lets its answer cross the share.
   for ((i = 0; i < (timeout + 5) * 5; i++)); do
-    [[ -e "$SHARE/out/$id.done" ]] && break
+    # The file can show up in the share empty or as NULs before the exit code in it does.
+    [[ -s "$SHARE/out/$id.done" ]] && rc="$(tr -d '\0' <"$SHARE/out/$id.done")"
+    [[ -n "$rc" ]] && break
     sleep 0.2
   done
   cat "$SHARE/out/$id.txt" 2>/dev/null
-  if [[ -e "$SHARE/out/$id.done" ]]; then
-    local rc
-    rc="$(cat "$SHARE/out/$id.done")"
+  if [[ -n "$rc" ]]; then
     rm -f "$SHARE/out/$id.txt" "$SHARE/out/$id.done"
     return "$rc"
   fi

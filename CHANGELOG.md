@@ -19,6 +19,31 @@ What changed in each release, written for people using kuukan. Build-time and in
 - **Atomic SpaceLink updates:** installing or updating `~/Applications/SpaceLink.app` verifies the bundle signature and swaps it atomically with rollback on failure so the default browser is never left missing.
 
 ### Fixed
+- **Moving a space (`shift+alt+h`/`l`) crashing the Dock:** several moves in a row all work, and the space keeps its windows' focus.
+- **Workspaces and mirrors removed by mistake, with two displays:** `spacesd` removes a space by itself only when it is empty, unnamed and on record as the mirror of a workspace that is gone, and one wrong answer from macOS no longer makes `alt+w`, `alt+r`, `alt+n`, a move or a display change act on another space.
+- **A space renamed on a full disk:** the rename says it is not saved yet, and `spacesd` saves it once it can.
+- **Native fullscreen windows mixing up workspaces:** a fullscreen window's space shows `󰊓` on the bar and no longer renumbers the workspaces after it, and with two displays every workspace keeps its own mirror, so unplugging the display returns windows to the right workspace.
+- **Space hotkeys past the last workspace, with two displays:** `alt+4` and `shift+alt+4` do nothing when there are three workspaces, instead of focusing workspace 1 or sending the window there.
+- **Frozen bar and hotkeys when yabai stops answering:** `spacesd` gives up on an unanswered hotkey after 5 seconds, or 15 if yabai stops part way, and keeps the highlight and badges current, and SpaceLink opens the link in a new window instead of waiting.
+- **Windows too large for the display they are sent to:** sending a window to a smaller display (`shift+alt+1`…`0`, `shift+alt+g`), or closing a space (`alt+w`) whose windows are on the second display, moves it and shrinks only what does not fit, so its title bar stays below SketchyBar; a window that already fits keeps its size.
+- **`alt+f` and Theater mode after sending a window to the other display:** both use the window's real position, so maximizing no longer throws it back to the display it came from.
+- **Extra empty workspaces after a quick unplug:** unplugging the second display while its mirrors are still being created removes the ones made so far.
+- **New space names that did not stick:** once 64 names are saved, a new one replaces the oldest name of a space that no longer exists.
+- **Space names lost on a full disk:** `spacesd` replaces its saved space names and mirror pairs only after the new copy is completely written, and logs a save that fails.
+- **Bar widgets still hidden after `spacesd` restarts in Theater mode:** `spacesd` shows the battery, volume, CPU, todo, theme and media widgets again when it starts.
+- **`spacesd` CPU use growing while SketchyBar is stopped:** it tries to repaint the bar once a second, however long the bar is gone.
+- **Changing `session_status_file`:** `make apply` moves session badges to the new file, or turns them off for `null`, without restarting `spacesd`.
+- **Focus leaving an app that still has a window:** after you restore a minimized window, closing the app's other window keeps focus on the app.
+- **Clearing a space's name:** `spacesd -m rename ""` removes the name of the current space.
+- **Empty bar after a typo in `config.json`:** SketchyBar, yabai and `spacesd` use the default settings when `~/.config/kuukan/config.json` is not valid JSON, and `make apply` stops and says so. When only a value is unusable, such as text for the bar height, all of them leave out that value and `make apply` names it.
+- **Pinned apps that open at login on another space:** yabai moves them to space 1 once it has read its config, and again whenever it restarts.
+- **Theater mode on the first space macOS made:** `shift+alt+f` works there too, and its reply says when the window could not be resized.
+- **Turning off the `restart_yabai` hotkey:** `make apply` renders the other hotkeys instead of stopping without a message.
+- **`make install` without Homebrew's OpenSSL:** the `spacesd-selfsign` certificate can be made with the `openssl` macOS ships, and its unencrypted private key is deleted even when a step fails.
+- **A deploy that leaves `spacesd` down:** `make try`, `make back` and `make deploy` fail, naming the log, when the restarted `spacesd` does not answer.
+- **Running `make try`, `make back` or `make deploy` again after a failed step:** the second run applies everything the failed one left undone instead of reporting that nothing changes.
+- **Deploys that kept the old `spacesd`:** a change to its build settings rebuilds it, and a build whose signing fails is retried by the next run instead of counting as done.
+- **Hotkey changes that never reached `skhd`:** `make apply`, `make try`, `make back` and `make deploy` stop before changing anything on the desktop, naming the fix, when `~/.config/skhd/skhdrc` does not link to the rendered `~/.config/kuukan/skhdrc`.
 - **Stale Space session badges after atomic `session-status.json` updates:** `spacesd` keeps a permanent kqueue watch on the parent directory alongside the file watch, filters unrelated sibling files by `stat` signature, refreshes window membership when an unknown host window appears, and re-verifies the watcher on the 5 s sweep so rapid atomic renames can no longer strand badges on a stale state.
 - **Dual-display space destroy (`alt+w`):** switches both displays off the closing pair before destroying the primary first and its mirror second, preventing failed destroys from desyncing displays or erasing surviving space names; `spacesd` also rejects stray CLI arguments and duplicate daemon launches over a live socket.
 - **Pinned-app hotkey focus (`alt+d`, etc.):** brings a pinned app's window forward on space 1 even when macOS registers the app launch without a process id.

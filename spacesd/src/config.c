@@ -105,8 +105,8 @@ static void parse_bar(struct kuukan_config* cfg, const char* js,
     if (tok_eq(js, &tok[key], "colors") && tok[val].type == JSMN_OBJECT) {
       parse_colors(&cfg->colors, js, tok, ntok, val);
     } else if (tok_eq(js, &tok[key], "height") && tok[val].type == JSMN_PRIMITIVE) {
-      long h = strtol(js + tok[val].start, NULL, 10);
-      if (h > 0 && h < 500) cfg->bar_height = (int)h;
+      double h = strtod(js + tok[val].start, NULL);
+      if (h > 0 && h < 500 && h == (int)h) cfg->bar_height = (int)h;
     }
   }
 }
@@ -120,6 +120,53 @@ static void parse_widget_enabled(bool* dst, const char* js,
     if (tok_eq(js, &tok[key], "enabled"))
       *dst = !tok_prim_eq(js, &tok[val], "false");
   }
+}
+
+static const char* json_space(const char* s) { return s + strspn(s, " \t\r\n"); }
+
+static const char* json_string(const char* s) {
+  if (*s++ != '"') return NULL;
+  for (; *s != '"'; s++) {
+    if ((unsigned char)*s < 0x20) return NULL;
+    if (*s == '\\' && !strchr("\"\\/bfnrtu", *++s)) return NULL;
+    if (!*s) return NULL;
+  }
+  return s + 1;
+}
+
+// The end of the JSON value at s, or NULL. jsmn takes a file with a stray comma that jq, and so the bar and yabai, reject.
+static const char* json_value(const char* s, int depth) {
+  s = json_space(s);
+  if (*s == '"') return json_string(s);
+  if (*s != '{' && *s != '[') {
+    size_t n = strcspn(s, " \t\r\n,]}");
+    if ((n == 4 && (!strncmp(s, "true", 4) || !strncmp(s, "null", 4))) || (n == 5 && !strncmp(s, "false", 5))) return s + n;
+    char* end;
+    if (n == 0 || strspn(s, "0123456789+-.eE") < n) return NULL;
+    strtod(s, &end);
+    return end == s + n ? end : NULL;
+  }
+  char close = *s == '{' ? '}' : ']';
+  if (depth > 32) return NULL;
+  const char* next = json_space(s + 1);
+  if (*next == close) return next + 1;
+  for (;;) {
+    if (close == '}') {
+      next = json_string(json_space(next));
+      if (!next || *(next = json_space(next)) != ':') return NULL;
+      next++;
+    }
+    next = json_value(next, depth + 1);
+    if (!next) return NULL;
+    next = json_space(next);
+    if (*next == close) return next + 1;
+    if (*next++ != ',') return NULL;
+  }
+}
+
+static bool json_valid(const char* s) {
+  const char* end = json_value(s, 0);
+  return end && !*json_space(end);
 }
 
 static void parse_todos(struct kuukan_config* cfg, const char* js,
@@ -212,6 +259,12 @@ bool config_apply_file(struct kuukan_config* cfg, const char* path, const char* 
   size_t len = fread(js, 1, cap - 1, f);
   fclose(f);
   js[len] = '\0';
+  if (len >= 3 && memcmp(js, "\xef\xbb\xbf", 3) == 0) memset(js, ' ', 3); // a byte order mark, which jq skips too
+  if (!json_valid(js)) {
+    fprintf(stderr, "config: %s is not a valid config, so its settings are not used\n", path);
+    free(js);
+    return false;
+  }
 
   jsmntok_t* tok = malloc(CFG_MAX_TOK * sizeof(jsmntok_t));
   if (!tok) { free(js); return false; }

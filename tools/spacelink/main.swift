@@ -81,6 +81,10 @@ private func yabai(_ args: [String]) -> Bool {
         log.error("yabai: no socket at \(path, privacy: .public)")
         return false
     }
+    var timeout = timeval(tv_sec: 5, tv_usec: 0)
+    for option in [SO_RCVTIMEO, SO_SNDTIMEO] {
+        setsockopt(fd, SOL_SOCKET, option, &timeout, socklen_t(MemoryLayout<timeval>.size))
+    }
     let message = yabaiMessage(args)
     let sent = message.withUnsafeBytes { send(fd, $0.baseAddress, message.count, 0) }
     guard sent == message.count else { return false }
@@ -89,7 +93,11 @@ private func yabai(_ args: [String]) -> Bool {
     var buffer = [UInt8](repeating: 0, count: 512)
     while true {
         let n = recv(fd, &buffer, buffer.count, 0)
-        if n <= 0 { break }
+        if n < 0 {
+            log.error("yabai \(args.joined(separator: " "), privacy: .public): no answer")
+            return false
+        }
+        if n == 0 { break }
         reply.append(buffer, count: n)
     }
     // yabai's failure replies start with BEL.

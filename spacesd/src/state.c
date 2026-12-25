@@ -1,9 +1,11 @@
 #include "state.h"
+#include "file.h"
 #include "skylight.h"
 #include "workspace.h"
 #include "yabai_ipc.h"
 #include "papp.h"
 #include <ColorSync/ColorSync.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,13 +85,6 @@ int visible_on_display(int display) {
   return -1;
 }
 
-int active_primary(void) {
-  uint64_t active = SLSGetActiveSpace(g_cid);
-  int i = sp_by_sid(active);
-  if (i < 0) return -1;
-  if (g_sp[i].display != 1 && g_sp[i].pair >= 0) return g_sp[i].pair;
-  return i;
-}
 
 // Same UUID->CGDirectDisplayID resolution as yabai display_manager.c.
 static uint32_t display_id_from_ident(CFStringRef ident) {
@@ -131,6 +126,12 @@ bool rebuild_spaces(void) {
       e->display_id = did;
       e->mc = ++mc;
       e->visible = (sid == cur);
+      // From the list itself: SLSSpaceGetType can answer after the space is gone, and then calls it a normal one.
+      int type = 0;
+      CFNumberRef type_ref = CFDictionaryGetValue(sd, CFSTR("type"));
+      if (type_ref) CFNumberGetValue(type_ref, kCFNumberIntType, &type);
+      e->fullscreen = type == 4; // yabai space.c:95
+      e->unsure = !type_ref || !CFDictionaryGetValue(sd, CFSTR("uuid"));
       e->pair = -1;
       CFStringRef uuid_ref = CFDictionaryGetValue(sd, CFSTR("uuid"));
       if (uuid_ref) {
@@ -147,6 +148,33 @@ bool rebuild_spaces(void) {
   g_ndisplays = ndisp;
   pair_spaces(g_sp, g_nsp, g_ndisplays);
   return true;
+}
+
+#define SETTLE_US 30000 // longer than the 3 to 8 ms a wrong answer lasts
+
+bool settled_spaces(void) {
+  static struct sp before[MAX_SPACES];
+  int nbefore = -1, dbefore = 0;
+  for (int t = 0; t < 10; t++) {
+    if (t) usleep(SETTLE_US);
+    if (!rebuild_spaces() || !spaces_sound(g_sp, g_nsp)) { nbefore = -1; continue; }
+    if (g_ndisplays == dbefore && spaces_same(before, nbefore, g_sp, g_nsp)) return true;
+    memcpy(before, g_sp, sizeof(before));
+    nbefore = g_nsp;
+    dbefore = g_ndisplays;
+  }
+  return false;
+}
+
+int settled_primary(void) {
+  for (int t = 0; t < 4; t++) {
+    uint64_t active = SLSGetActiveSpace(g_cid);
+    if (!settled_spaces()) return -1;
+    int i = sp_by_sid(active);
+    if (i < 0 || SLSGetActiveSpace(g_cid) != active) continue;
+    return g_sp[i].display != 1 && g_sp[i].pair >= 0 ? g_sp[i].pair : i;
+  }
+  return -1;
 }
 
 // Per-space window sweep matching sketchybar app_windows.c:177-222.
@@ -201,36 +229,119 @@ void rebuild_windows(void) {
 
 void wait_rebuild(void) { usleep(120000); rebuild_spaces(); }
 
-int find_new_space(char snapshot[][40], int snap_n) {
-  return find_new_space_in(g_sp, g_nsp, snapshot, snap_n);
+// One list can miss a space that is still there, so a space counts as gone only when several in a row lack it.
+int find_space(uint64_t sid) {
+  for (int t = 0; t < 4; t++) {
+    int i = sp_by_sid(sid);
+    if (i >= 0) return i;
+    usleep(50000);
+    rebuild_spaces();
+  }
+  return sp_by_sid(sid);
+}
+
+void snapshot_spaces(struct sid_set* seen) {
+  seen->n = 0;
+  rebuild_spaces();
+  sid_set_add(seen, g_sp, g_nsp);
+  usleep(50000);
+  rebuild_spaces();
+  sid_set_add(seen, g_sp, g_nsp);
+}
+
+int wait_new_space(const struct sid_set* seen) {
+  uint64_t last = 0;
+  for (int t = 0; t < 16; t++) {
+    wait_rebuild();
+    int nu = find_new_space_in(g_sp, g_nsp, seen);
+    if (nu >= 0 && g_sp[nu].sid == last) return nu;
+    last = nu >= 0 ? g_sp[nu].sid : 0;
+  }
+  return -1;
+}
+
+int spare_space(uint64_t sid, char* why, size_t whysz) {
+  for (int t = 0; t < 2; t++) {
+    if (t) usleep(100000);
+    rebuild_spaces();
+    rebuild_windows();
+    int i = sp_by_sid(sid);
+    const char* no = i < 0 ? "not listed"
+                   : !spaces_sound(g_sp, g_nsp) ? "the space list is unclear"
+                   : g_sp[i].fullscreen ? "fullscreen"
+                   : g_sp[i].mc <= PINNED ? "pinned"
+                   : name_for_uuid(g_sp[i].uuid) ? "it has a name"
+                   : win_on_sid(sid) > 0 ? "it holds windows" : NULL;
+    if (no) { snprintf(why, whysz, "kept: %s", no); return -1; }
+  }
+  return sp_by_sid(sid);
+}
+
+// Shows `to` instead of the space if it is on screen; true once two lists in a row have it off screen.
+static bool leave_space(uint64_t sid, uint64_t to) {
+  bool asked = false;
+  // Up to 2 s for the SA socket to be back after a yabai reload, then 0.4 s for the switch.
+  for (int t = 0, left = 14, hidden = 0; t < 80 && left > 0; t++, left -= asked) {
+    if (t) usleep(SETTLE_US);
+    rebuild_spaces();
+    int i = sp_by_sid(sid);
+    hidden = i >= 0 && !g_sp[i].visible ? hidden + 1 : 0;
+    if (hidden == 2) return true;
+    // SA 0x02 switches without animation or focus change.
+    if (i >= 0 && g_sp[i].visible && !asked) asked = yabai_sa_space_switch(to);
+  }
+  return false;
+}
+
+// yabai's payload releases an autoreleased array when it moves a visible space, which crashes Dock (osax/payload.m
+// space_move), so a space is off screen while it moves.
+static int hide_to_move(uint64_t sid, uint64_t to, char* err, size_t errsz) {
+  bool hidden = leave_space(sid, to);
+  int i = sp_by_sid(sid);
+  if (!hidden || i < 0) snprintf(err, errsz, "the space did not leave the screen");
+  else if (!yabai_agrees(i)) snprintf(err, errsz, "yabai out of sync");
+  else return i;
+  return -1;
+}
+
+bool reorder_space(int i, int to, char* err, size_t errsz) {
+  uint64_t sid = g_sp[i].sid, to_sid = g_sp[to].sid;
+  bool shown = g_sp[i].visible, ok = false;
+  i = hide_to_move(sid, to_sid, err, errsz);
+  if (i >= 0) {
+    to = sp_by_sid(to_sid);
+    if (to < 0 || !yabai_agrees(to)) snprintf(err, errsz, "yabai out of sync");
+    else ok = yabai_cmdf(err, errsz, "space %d --move %d", g_sp[i].mc, g_sp[to].mc);
+  }
+  // yabai may still carry out a command it did not answer, so the space then stays off screen.
+  if (shown && !yabai_silent()) yabai_sa_space_switch(sid);
+  rebuild_spaces();
+  return ok;
+}
+
+// Another space on i's display that can be shown instead of it, or -1.
+static int stand_in(int i) {
+  for (int j = 0; j < g_nsp; j++)
+    if (j != i && g_sp[j].display == g_sp[i].display && !g_sp[j].fullscreen) return j;
+  return -1;
+}
+
+bool carry_space(int i, int display, char* err, size_t errsz) {
+  int other = stand_in(i);
+  if (other < 0) { snprintf(err, errsz, "refused: last on its display"); return false; }
+  i = hide_to_move(g_sp[i].sid, g_sp[other].sid, err, errsz);
+  return i >= 0 && yabai_cmdf(err, errsz, "space %d --display %d", g_sp[i].mc, display);
 }
 
 // Destroy by sid inside the Dock; avoids yabai's lagging space index map.
 bool destroy_space(int i, char* err, size_t errsz) {
   uint64_t sid = g_sp[i].sid;
-  int disp = g_sp[i].display;
-  int on_display = 0, fallback = -1;
-  for (int j = 0; j < g_nsp; j++) {
-    if (g_sp[j].display == disp) {
-      on_display++;
-      if (j != i && fallback < 0) fallback = j;
-    }
-  }
-  if (SLSSpaceGetType(g_cid, sid) != 0 || on_display < 2) {
+  int fallback = stand_in(i);
+  if (SLSSpaceGetType(g_cid, sid) != 0 || fallback < 0) {
     snprintf(err, errsz, "refused: not a user space or last on its display");
     return false;
   }
-  // Never ask Dock to remove a currently visible space; SA 0x02 switches off without animation.
-  if (g_sp[i].visible && fallback >= 0) {
-    yabai_sa_space_switch(g_sp[fallback].sid);
-    for (int w = 0; w < 10; w++) {
-      usleep(30000);
-      rebuild_spaces();
-      int cur = sp_by_sid(sid);
-      if (cur < 0) return true;
-      if (!g_sp[cur].visible) break;
-    }
-  }
+  if (!leave_space(sid, g_sp[fallback].sid)) { snprintf(err, errsz, "the space did not leave the screen"); return false; }
   for (int t = 0; t < 5; t++) {
     int w = 0;
     while (!yabai_sa_space_destroy(sid)) {
@@ -240,7 +351,7 @@ bool destroy_space(int i, char* err, size_t errsz) {
     for (int p = 0; p < 4; p++) {
       usleep(50000);
       rebuild_spaces();
-      if (sp_by_sid(sid) < 0) return true;
+      if (sp_by_sid(sid) < 0 && find_space(sid) < 0) return true;
     }
   }
   snprintf(err, errsz, "sid %llu survived destroy", (unsigned long long)sid);
@@ -261,6 +372,7 @@ bool yabai_agrees(int i) {
         && yabai_parse_space_uuid(out, strlen(out), got, sizeof(got))
         && strcmp(got, g_sp[i].uuid) == 0)
       return true;
+    if (yabai_silent()) return false;
     usleep(100000);
   }
   logln("yabai index %d is not %.8s, refusing", g_sp[i].mc, g_sp[i].uuid);
@@ -273,38 +385,47 @@ const char* name_for_uuid(const char* uuid) {
   return NULL;
 }
 
-static void names_save(void) {
-  char tmp[560];
-  snprintf(tmp, sizeof(tmp), "%s.tmp", g_names_path);
-  FILE* f = fopen(tmp, "w");
-  if (!f) { logln("names: cannot write %s", tmp); return; }
+static bool g_names_unsaved = false;
+static bool g_names_unread = false; // the file is there but could not be read, so saving would lose what it holds
+
+bool names_known(void) { return !g_names_unread; }
+
+static bool names_save(void) {
+  char buf[MAX_NAMES * sizeof(struct name_entry) + 1];
+  buf[0] = '\0';
+  size_t off = 0;
   for (int i = 0; i < g_nnames; i++)
-    fprintf(f, "%s=%s\n", g_names[i].uuid, g_names[i].name);
-  fclose(f);
-  rename(tmp, g_names_path);
+    buf_appendf(buf, sizeof(buf), &off, "%s=%s\n", g_names[i].uuid, g_names[i].name);
+  bool ok = !g_names_unread && file_replace(g_names_path, buf);
+  if (!ok && !g_names_unsaved)
+    logln("names: cannot save %s: %s", g_names_path, g_names_unread ? "it could not be read" : strerror(errno));
+  if (ok && g_names_unsaved) logln("names: saved %s", g_names_path);
+  g_names_unsaved = !ok;
+  return ok;
 }
 
-void names_set(const char* uuid, const char* name) {
-  for (int i = 0; i < g_nnames; i++) {
-    if (strcmp(g_names[i].uuid, uuid) == 0) {
-      if (name && *name)
-        snprintf(g_names[i].name, sizeof(g_names[i].name), "%s", name);
-      else
-        g_names[i] = g_names[--g_nnames];
-      names_save();
-      return;
-    }
-  }
-  if (name && *name && g_nnames < MAX_NAMES) {
-    snprintf(g_names[g_nnames].uuid, sizeof(g_names[g_nnames].uuid), "%s", uuid);
-    snprintf(g_names[g_nnames].name, sizeof(g_names[g_nnames].name), "%s", name);
-    g_nnames++;
-    names_save();
-  }
+bool names_set(const char* uuid, const char* name) {
+  char id[40]; // uuid may point into g_sp, which is read again here
+  snprintf(id, sizeof(id), "%s", uuid);
+  // A full table drops the name of a space that is not listed.
+  if (g_nnames == MAX_NAMES && name && *name && !name_for_uuid(id) && !settled_spaces()) return false;
+  if (names_put(g_names, &g_nnames, id, name, g_sp, g_nsp)) names_save();
+  return !g_names_unsaved;
+}
+
+void names_retry_save(void) {
+  if (g_names_unread) names_load_or_migrate();
+  if (g_names_unsaved) names_save();
 }
 
 void names_load_or_migrate(void) {
   FILE* f = fopen(g_names_path, "r");
+  if (!f && errno != ENOENT) {
+    if (!g_names_unread) logln("names: cannot read %s: %s", g_names_path, strerror(errno));
+    g_names_unread = true;
+    return;
+  }
+  g_names_unread = false;
   if (f) {
     char line[128];
     while (g_nnames < MAX_NAMES && fgets(line, sizeof(line), f)) {
@@ -313,6 +434,7 @@ void names_load_or_migrate(void) {
       if (nl) *nl = '\0';
       if (!eq || eq - line >= 40) continue;
       *eq = '\0';
+      if (name_for_uuid(line)) continue; // given while the file could not be read
       snprintf(g_names[g_nnames].uuid, sizeof(g_names[g_nnames].uuid), "%s", line);
       snprintf(g_names[g_nnames].name, sizeof(g_names[g_nnames].name), "%s", eq + 1);
       g_nnames++;
@@ -330,7 +452,7 @@ void names_load_or_migrate(void) {
     char nm[64];
     if (sscanf(line, "%d=%63[^\n]", &idx, nm) != 2) continue;
     int i = sp_by_mc(idx);
-    if (i < 0 || g_sp[i].display != 1 || g_sp[i].mc <= PINNED) continue;
+    if (i < 0 || g_sp[i].num == 0) continue;
     snprintf(g_names[g_nnames].uuid, sizeof(g_names[g_nnames].uuid), "%s", g_sp[i].uuid);
     snprintf(g_names[g_nnames].name, sizeof(g_names[g_nnames].name), "%s", nm);
     g_nnames++;
@@ -362,7 +484,7 @@ void refresh_badges(void) {
   struct dock_badge dock[64];
   int nd = sls_dock_badges(dock, 64);
   for (int i = 0; i < g_nsp && n < 8; i++) {
-    if (g_sp[i].display != 1 || g_sp[i].mc <= PINNED) continue;
+    if (g_sp[i].num == 0) continue;
     const char* nm = name_for_uuid(g_sp[i].uuid);
     if (!nm || !app_is_running(nm)) continue;
     bool seen = false;

@@ -41,7 +41,7 @@ stage() {
   find "$SHARE" -maxdepth 1 -name 'payload-*' -exec rm -rf {} +
   mkdir -p "$p/bin" "$p/config" "$p/spacesd"
   cp "$(readlink -f "$(command -v yabai)")" "$(readlink -f "$(command -v sketchybar)")" \
-    "$(readlink -f "$(command -v skhd)")" "$ROOT/build/guestinput" "$p/bin/"
+    "$(readlink -f "$(command -v skhd)")" "$ROOT/build/guestinput" "$ROOT/build/virtualdisplay" "$p/bin/"
   for x in sketchybar yabai skhd; do cp -R "$ROOT/$x" "$p/config/$x"; done
   cp "$ROOT/config.default.json" "$p/config.default.json"
   cp "$ROOT/scripts/render-skhdrc.sh" "$ROOT/scripts/install-spacelink.sh" "$p/"

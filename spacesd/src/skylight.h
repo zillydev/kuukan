@@ -29,6 +29,7 @@ extern uint64_t SLSWindowIteratorGetTags(CFTypeRef iterator);
 extern uint64_t SLSWindowIteratorGetAttributes(CFTypeRef iterator);
 extern CGError SLSGetWindowOwner(int cid, uint32_t wid, int* window_cid);
 extern CGError SLSConnectionGetPID(int cid, pid_t* pid);
+extern CGError SLSGetWindowBounds(int cid, uint32_t wid, CGRect* frame); // yabai misc/extern.h:13
 
 void sls_init(void);
 
@@ -44,6 +45,11 @@ void sls_window_make_key(uint32_t wid);
 bool sls_window_ax_focus(pid_t pid, uint32_t wid);
 // Same as sls_window_ax_focus, but refuses (returns false) if the window is minimized.
 bool sls_window_ax_focus_visible(pid_t pid, uint32_t wid);
+// Move and resize via Accessibility. yabai's own resize also re-applies its cached position, which is the old
+// display's after a cross-display send.
+bool sls_window_ax_set_frame(pid_t pid, uint32_t wid, CGRect frame);
+// Move only: safe while the window is still resizing, when writing back the size just read would freeze it half-way.
+bool sls_window_ax_set_origin(pid_t pid, uint32_t wid, CGPoint origin);
 // True if this process holds Accessibility permission.
 bool sls_ax_trusted(void);
 // Add this process to the Accessibility list and show the grant prompt.

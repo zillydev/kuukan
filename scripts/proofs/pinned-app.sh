@@ -24,3 +24,16 @@ scripts/ui until 'yabai -m query --windows --window | jq -e ".app == \"TextEdit\
 logs="$(scripts/ui logs spacesd 20)"
 grep -q 'app: TextEdit (wid=' <<<"$logs" || { echo "spacesd did not find TextEdit's window"; exit 1; }
 echo "ok alt+t -> TextEdit focused on space 1"
+
+# An app that opens while yabai is still reading its config, as at login, has no rule yet.
+scripts/ui run 'pkill -x TextEdit; while pgrep -x TextEdit >/dev/null; do :; done
+  while yabai -m rule --remove 0 2>/dev/null; do :; done'
+scripts/ui key alt+1
+scripts/ui until 'test "$(yabai -m query --spaces --space | jq .index)" = 2' >/dev/null
+scripts/ui run 'open -a TextEdit'
+scripts/ui until --timeout 30 'yabai -m query --windows | jq -e "any(.[]; .app == \"TextEdit\" and .space == 2)"' >/dev/null \
+  || { echo "TextEdit did not open on space 2 without a rule"; exit 1; }
+scripts/ui run 'bash ~/.config/yabai/yabairc'
+scripts/ui until 'yabai -m query --windows | jq -e "any(.[]; .app == \"TextEdit\" and .space == 1)"' >/dev/null \
+  || { echo "TextEdit opened before its rule and stayed on space 2"; exit 1; }
+echo "ok a pinned app that opened before its rule moves to space 1"

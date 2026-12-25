@@ -1,12 +1,16 @@
 #include "yabai_ipc.h"
 #define JSMN_STATIC
 #include "../vendor/jsmn.h"
+#include <dispatch/dispatch.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #define FAILURE_BYTE '\x07' // yabai src/misc/macros.h FAILURE_MESSAGE
@@ -44,10 +48,32 @@ int yabai_frame(char* out, int cap, int argc, const char** argv) {
   return (int)(p - out);
 }
 
-static bool yabai_exchange(char* out, size_t outsz, char* err, size_t errsz,
+int yabai_unframe(char* payload, int len, char** argv, int max) {
+  int argc = 0;
+  char* end = payload + len - 1; // the message's own NUL, after the last argument's
+  for (char* p = payload; p < end && argc < max; p += strlen(p) + 1) argv[argc++] = p;
+  return argc;
+}
+
+// A busy yabai can take 3 s to answer a query. It still runs a command whose sender gave up, so commands get longer
+// and callers query first: a hung yabai then fails the query and is never sent the command.
+#define YABAI_QUERY_TIMEOUT_S 5
+#define YABAI_CMD_TIMEOUT_S 15
+#define YABAI_BACKOFF_S 2
+
+static uint64_t g_retry_at = 0;
+
+bool yabai_silent(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < g_retry_at; }
+
+// These calls block the main queue, so after one timeout the next ones fail at once instead of adding up.
+static bool yabai_exchange(int timeout_s, char* out, size_t outsz, char* err, size_t errsz,
                            int argc, const char** argv) {
   if (err && errsz) err[0] = '\0';
   if (out && outsz) out[0] = '\0';
+  if (yabai_silent()) {
+    if (err) snprintf(err, errsz, "yabai is not answering");
+    return false;
+  }
   char buf[4096];
   int total = yabai_frame(buf, sizeof(buf), argc, argv);
   if (total < 0) return false;
@@ -67,7 +93,11 @@ static bool yabai_exchange(char* out, size_t outsz, char* err, size_t errsz,
     close(fd);
     return false;
   }
+  struct timeval tv = {.tv_sec = timeout_s};
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
   bool ok = send(fd, buf, (size_t)total, 0) == total;
+  bool timed_out = !ok && errno == EAGAIN;
   shutdown(fd, SHUT_WR);
 
   char scratch[2048];
@@ -76,11 +106,20 @@ static bool yabai_exchange(char* out, size_t outsz, char* err, size_t errsz,
   size_t n = 0;
   while (ok && dstsz > 1 && n < dstsz - 1) {
     ssize_t r = recv(fd, dst + n, dstsz - 1 - n, 0);
+    if (r < 0 && errno == EAGAIN) timed_out = true;
     if (r <= 0) break;
     n += (size_t)r;
   }
   close(fd);
   if (dstsz > 0) dst[n] = '\0';
+  if (timed_out) {
+    g_retry_at = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + YABAI_BACKOFF_S * NSEC_PER_SEC;
+    fprintf(stderr, "yabai: no answer to %s %s within %d s, not asking again for %d s\n",
+            argc > 0 ? argv[0] : "", argc > 1 ? argv[1] : "", timeout_s, YABAI_BACKOFF_S);
+    if (out && outsz) out[0] = '\0';
+    if (err) snprintf(err, errsz, "yabai is not answering");
+    return false;
+  }
   if (n > 0 && dst[0] == FAILURE_BYTE) {
     if (err) snprintf(err, errsz, "%s", dst + 1);
     return false;
@@ -89,7 +128,7 @@ static bool yabai_exchange(char* out, size_t outsz, char* err, size_t errsz,
 }
 
 bool yabai_cmd(char* err, size_t errsz, int argc, const char** argv) {
-  return yabai_exchange(NULL, 0, err, errsz, argc, argv);
+  return yabai_exchange(YABAI_CMD_TIMEOUT_S, NULL, 0, err, errsz, argc, argv);
 }
 
 bool yabai_cmdf(char* err, size_t errsz, const char* fmt, ...) {
@@ -158,7 +197,7 @@ bool yabai_sa_window_order(uint32_t wid, int32_t order, uint32_t rel_wid) {
 }
 
 bool yabai_query(char* out, size_t outsz, int argc, const char** argv) {
-  return yabai_exchange(out, outsz, NULL, 0, argc, argv);
+  return yabai_exchange(YABAI_QUERY_TIMEOUT_S, out, outsz, NULL, 0, argc, argv);
 }
 
 int yabai_parse_display_count(const char* js, size_t len) {
@@ -197,13 +236,12 @@ bool yabai_parse_space_uuid(const char* js, size_t len, char* out, size_t outsz)
       int key = i, val = i + 1;
       i = tok_skip(tok, ntok, val);
       if (tok_eq(js, &tok[key], "uuid") && tok[val].type == JSMN_STRING) {
-        int vlen = tok[val].end - tok[val].start;
-        if (vlen > 0) {
-          size_t copy = (size_t)vlen < outsz - 1 ? (size_t)vlen : outsz - 1;
-          memcpy(out, js + tok[val].start, copy);
-          out[copy] = '\0';
-          found = true;
-        }
+        // macOS gives the first space it ever created an empty UUID, so empty still identifies it.
+        size_t vlen = (size_t)(tok[val].end - tok[val].start);
+        size_t copy = vlen < outsz - 1 ? vlen : outsz - 1;
+        memcpy(out, js + tok[val].start, copy);
+        out[copy] = '\0';
+        found = true;
         break;
       }
     }
@@ -249,6 +287,9 @@ bool yabai_parse_window_detail(const char* js, size_t len, struct yabai_win_info
         out->has_frame = (got == 0xf);
         continue;
       }
+      // "none" for a window in no layout tree (yabai window.c:594).
+      if (tok_eq(js, &tok[key], "split-child") && tok[val].type == JSMN_STRING)
+        out->is_tiled = !tok_eq(js, &tok[val], "none");
       if (tok[val].type != JSMN_PRIMITIVE) continue;
       if (tok_eq(js, &tok[key], "id"))
         id_val = strtol(js + tok[val].start, NULL, 10);

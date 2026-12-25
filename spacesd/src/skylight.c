@@ -104,44 +104,86 @@ void sls_window_make_key(uint32_t wid) {
   SLPSPostEventRecordTo(&psn, bytes);
 }
 
-// Since macOS 14 only Accessibility drives an app's AppKit activation (coloured traffic lights,
-// keyboard input); the window-server calls do not. False without the Accessibility grant.
-static bool ax_focus_impl(pid_t pid, uint32_t wid, bool skip_minimized) {
-  if (!AXIsProcessTrusted()) return false;
-  AXUIElementRef app = AXUIElementCreateApplication(pid);
-  if (!app) return false;
-  AXUIElementSetMessagingTimeout(app, 0.5f);
+#define AX_TIMEOUT_S 0.5f
+
+// The app's element (in *app) and wid's window element, both to be released; NULL, with *app NULL, if either is missing.
+static AXUIElementRef ax_copy_window(pid_t pid, uint32_t wid, AXUIElementRef* app) {
+  *app = NULL;
+  if (!AXIsProcessTrusted()) return NULL;
+  AXUIElementRef a = AXUIElementCreateApplication(pid);
+  if (!a) return NULL;
+  AXUIElementSetMessagingTimeout(a, AX_TIMEOUT_S);
   CFArrayRef windows = NULL;
-  bool ok = false;
-  if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute,
-                                    (CFTypeRef*)&windows) == kAXErrorSuccess
-      && windows) {
-    for (CFIndex i = 0; i < CFArrayGetCount(windows); i++) {
+  AXUIElementRef found = NULL;
+  if (AXUIElementCopyAttributeValue(a, kAXWindowsAttribute, (CFTypeRef*)&windows) == kAXErrorSuccess && windows) {
+    for (CFIndex i = 0; i < CFArrayGetCount(windows) && !found; i++) {
       AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(windows, i);
       uint32_t wwid = 0;
-      if (_AXUIElementGetWindow(w, &wwid) == kAXErrorSuccess && wwid == wid) {
-        if (skip_minimized) {
-          CFTypeRef min_val = NULL;
-          if (AXUIElementCopyAttributeValue(w, kAXMinimizedAttribute, &min_val) == kAXErrorSuccess
-              && min_val) {
-            bool is_min = (min_val == kCFBooleanTrue);
-            CFRelease(min_val);
-            if (is_min) break;
-          }
-        }
-        // Set main + raise before AXFrontmost so an app with windows on other Spaces
-        // focuses this window on the current Space without triggering a Space switch.
-        AXUIElementSetAttributeValue(w, kAXMainAttribute, kCFBooleanTrue);
-        AXUIElementPerformAction(w, kAXRaiseAction);
-        AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
-        ok = true;
-        break;
-      }
+      if (_AXUIElementGetWindow(w, &wwid) == kAXErrorSuccess && wwid == wid)
+        found = (AXUIElementRef)CFRetain(w);
     }
     CFRelease(windows);
   }
+  if (!found) { CFRelease(a); return NULL; }
+  // A timeout set on the app's element does not carry over to its windows.
+  AXUIElementSetMessagingTimeout(found, AX_TIMEOUT_S);
+  *app = a;
+  return found;
+}
+
+static bool ax_flag(AXUIElementRef e, CFStringRef attr) {
+  CFTypeRef v = NULL;
+  if (AXUIElementCopyAttributeValue(e, attr, &v) != kAXErrorSuccess || !v) return false;
+  bool on = v == kCFBooleanTrue;
+  CFRelease(v);
+  return on;
+}
+
+// Since macOS 14 only Accessibility drives an app's AppKit activation (coloured traffic lights,
+// keyboard input); the window-server calls do not. False without the Accessibility grant.
+static bool ax_focus_impl(pid_t pid, uint32_t wid, bool skip_minimized) {
+  AXUIElementRef app, w = ax_copy_window(pid, wid, &app);
+  if (!w) return false;
+  bool ok = !(skip_minimized && ax_flag(w, kAXMinimizedAttribute));
+  if (ok) {
+    // Set main + raise before AXFrontmost so an app with windows on other Spaces
+    // focuses this window on the current Space without triggering a Space switch.
+    AXUIElementSetAttributeValue(w, kAXMainAttribute, kCFBooleanTrue);
+    AXUIElementPerformAction(w, kAXRaiseAction);
+    AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
+  }
+  CFRelease(w);
   CFRelease(app);
   return ok;
+}
+
+static bool ax_place(pid_t pid, uint32_t wid, CGPoint origin, const CGSize* sz) {
+  AXUIElementRef app, w = ax_copy_window(pid, wid, &app);
+  if (!w) return false;
+  CFTypeRef size = sz ? AXValueCreate(kAXValueTypeCGSize, sz) : NULL;
+  CFTypeRef pos = AXValueCreate(kAXValueTypeCGPoint, &origin);
+  // Apps in enhanced mode animate the change and end up elsewhere (yabai misc/helpers.h:524).
+  CFStringRef enhanced = CFSTR("AXEnhancedUserInterface");
+  bool eui = ax_flag(app, enhanced);
+  if (eui) AXUIElementSetAttributeValue(app, enhanced, kCFBooleanFalse);
+  // macOS clamps a size to the screen the window is on, so set it before and after the move (yabai window_manager.c:731).
+  bool ok = (!size || AXUIElementSetAttributeValue(w, kAXSizeAttribute, size) != kAXErrorCannotComplete)
+      && AXUIElementSetAttributeValue(w, kAXPositionAttribute, pos) == kAXErrorSuccess;
+  if (ok && size) AXUIElementSetAttributeValue(w, kAXSizeAttribute, size);
+  if (eui) AXUIElementSetAttributeValue(app, enhanced, kCFBooleanTrue);
+  if (size) CFRelease(size);
+  CFRelease(pos);
+  CFRelease(w);
+  CFRelease(app);
+  return ok;
+}
+
+bool sls_window_ax_set_frame(pid_t pid, uint32_t wid, CGRect frame) {
+  return ax_place(pid, wid, frame.origin, &frame.size);
+}
+
+bool sls_window_ax_set_origin(pid_t pid, uint32_t wid, CGPoint origin) {
+  return ax_place(pid, wid, origin, NULL);
 }
 
 bool sls_window_ax_focus(pid_t pid, uint32_t wid) {
@@ -280,6 +322,7 @@ static void ax_watch_window(AXUIElementRef w) {
   if (g_ax_nwins >= MAX_AX_WINS) return;
   AXError e_dest = AXObserverAddNotification(g_ax_obs, w, kAXUIElementDestroyedNotification, NULL);
   AXObserverAddNotification(g_ax_obs, w, kAXWindowMiniaturizedNotification, NULL);
+  AXObserverAddNotification(g_ax_obs, w, kAXWindowDeminiaturizedNotification, NULL);
   if (ax_sub_ok(e_dest)) {
     uint32_t wid = 0;
     _AXUIElementGetWindow(w, &wid);
@@ -323,6 +366,7 @@ static bool ax_subscribe_app_notifs(void) {
   AXError e2 = AXObserverAddNotification(g_ax_obs, g_ax_app, kAXFocusedWindowChangedNotification, NULL);
   AXError e3 = AXObserverAddNotification(g_ax_obs, g_ax_app, kAXMainWindowChangedNotification, NULL);
   AXError e4 = AXObserverAddNotification(g_ax_obs, g_ax_app, kAXWindowMiniaturizedNotification, NULL);
+  AXObserverAddNotification(g_ax_obs, g_ax_app, kAXWindowDeminiaturizedNotification, NULL);
   // Some apps do not support every notification; require at least one core focus/lifecycle hook.
   return ax_sub_ok(e1) || ax_sub_ok(e2) || ax_sub_ok(e3) || ax_sub_ok(e4);
 }
@@ -340,6 +384,9 @@ static void ax_observer_cb(AXObserverRef obs, AXUIElementRef el,
   } else if (CFEqual(notif, kAXWindowMiniaturizedNotification)) {
     uint32_t wid = ax_win_id_cached_or_live(el);
     g_ax_cb(g_ax_pid, wid, "miniaturized");
+  } else if (CFEqual(notif, kAXWindowDeminiaturizedNotification)) {
+    ax_watch_window(el);
+    g_ax_cb(g_ax_pid, ax_win_id_cached_or_live(el), "deminiaturized");
   } else if (CFEqual(notif, kAXFocusedWindowChangedNotification)
              || CFEqual(notif, kAXMainWindowChangedNotification)) {
     if (el && g_ax_app && !CFEqual(el, g_ax_app)) ax_watch_window(el);

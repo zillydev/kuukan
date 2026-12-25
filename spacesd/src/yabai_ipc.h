@@ -6,9 +6,14 @@
 #include <sys/types.h>
 
 int yabai_frame(char* out, int cap, int argc, const char** argv);
+// Splits a frame's NUL-terminated payload (len excludes the length prefix) into argv, keeping empty arguments.
+int yabai_unframe(char* payload, int len, char** argv, int max);
 bool yabai_cmd(char* err, size_t errsz, int argc, const char** argv);
 bool yabai_cmdf(char* err, size_t errsz, const char* fmt, ...)
     __attribute__((format(printf, 3, 4)));
+
+// True for a moment after yabai left a call unanswered; calls fail at once meanwhile, so do not wait and retry.
+bool yabai_silent(void);
 
 bool yabai_sa_space_switch(uint64_t sid);
 bool yabai_sa_space_destroy(uint64_t sid);
@@ -26,6 +31,7 @@ struct yabai_win_info {
   double x, y, w, h;
   bool has_frame;
   bool is_floating;
+  bool is_tiled; // not the opposite of is_floating: a window on a float-layout space is neither
   bool is_native_fullscreen;
 };
 

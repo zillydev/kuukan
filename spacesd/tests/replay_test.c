@@ -19,6 +19,7 @@
 #include "../src/mirror.h"
 #include "../src/model.h"
 #include "../src/papp.h"
+#include "../src/reload.h"
 #include "../src/render.h"
 #include "../src/skylight.h"
 #include "../src/state.h"
@@ -319,14 +320,28 @@ int visible_on_display(int display) {
     if (g_sp[i].display == display && g_sp[i].visible) return i;
   return -1;
 }
-int active_primary(void) { return visible_on_display(1); }
 
 bool rebuild_spaces(void) { world_reindex(); return true; }
+bool names_known(void) { return true; }
+bool settled_spaces(void) { world_reindex(); return spaces_sound(g_sp, g_nsp); }
 void rebuild_windows(void) {}
 void wait_rebuild(void) { world_reindex(); }
-int find_new_space(char snapshot[][40], int snap_n) {
-  return find_new_space_in(g_sp, g_nsp, snapshot, snap_n);
+int find_space(uint64_t sid) { return sp_by_sid(sid); }
+void snapshot_spaces(struct sid_set* seen) { seen->n = 0; sid_set_add(seen, g_sp, g_nsp); }
+int wait_new_space(const struct sid_set* seen) { return find_new_space_in(g_sp, g_nsp, seen); }
+int spare_space(uint64_t sid, char* why, size_t whysz) {
+  int i = sp_by_sid(sid);
+  if (i >= 0 && !name_for_uuid(g_sp[i].uuid) && win_on_sid(sid) == 0) return i;
+  snprintf(why, whysz, "kept");
+  return -1;
 }
+bool reorder_space(int i, int to, char* err, size_t errsz) {
+  return yabai_cmdf(err, errsz, "space %d --move %d", g_sp[i].mc, g_sp[to].mc);
+}
+bool carry_space(int i, int display, char* err, size_t errsz) {
+  return yabai_cmdf(err, errsz, "space %d --display %d", g_sp[i].mc, display);
+}
+bool yabai_silent(void) { return false; }
 
 bool destroy_space(int i, char* err, size_t errsz) {
   (void)err; (void)errsz;
@@ -358,11 +373,12 @@ const char* name_for_uuid(const char* uuid) {
     if (strcmp(g_names[i].uuid, uuid) == 0) return g_names[i].name;
   return NULL;
 }
-void names_set(const char* uuid, const char* name) {
+bool names_set(const char* uuid, const char* name) {
   assert(g_nnames < MAX_NAMES);
   snprintf(g_names[g_nnames].uuid, sizeof(g_names[g_nnames].uuid), "%s", uuid);
   snprintf(g_names[g_nnames].name, sizeof(g_names[g_nnames].name), "%s", name);
   g_nnames++;
+  return true;
 }
 void names_load_or_migrate(void) {}
 bool app_is_running(const char* app) { (void)app; return false; }
@@ -553,6 +569,11 @@ static void test_render_diff_and_bar_recovery(const char* pairs_file) {
   names_set("g2", "ops");
   render(false);
   assert(v_nbar_flushed == 0);
+  for (int i = 0; i < 5; i++) { // sweeps while the bar stays down share the one pending retry
+    render(false);
+    assert(v_ntimers == 1);
+    clock_advance(5000);
+  }
   v_bar_fail = false;
   clock_advance(1000);
   assert(v_nbar_flushed == 1);
@@ -717,6 +738,41 @@ static void test_display_disconnect_and_deferred_retry(const char* pairs_file) {
   printf("ok    replay: display disconnect rescues windows, defers stubborn mirror, and cleans up\n");
 }
 
+static void test_unplug_during_connect(const char* pairs_file) {
+  world_reset(pairs_file);
+  world_add_space(1, "up1", false);
+  world_add_space(1, "ug1", true);
+  world_add_space(1, "ug2", false);
+  world_add_space(1, "ug3", false);
+  world_add_space(1, "ug4", false);
+  v_active_sid = g_sp[sp_by_uuid("ug1")].sid;
+
+  g_ndisplays = 2;
+  world_add_space(2, "um1", true);
+  on_display_reconfig(2, 0, NULL);
+  clock_advance(2000);
+  int made = 0;
+  for (int i = 0; i < g_nsp; i++)
+    if (strncmp(g_sp[i].uuid, "created-", 8) == 0) {
+      world_add_win(8100 + (uint32_t)made, g_sp[i].sid);
+      made++;
+    }
+  assert(made > 0 && made < 3); // the connect is part way
+
+  world_add_win(8150, g_sp[sp_by_uuid("um1")].sid);
+
+  g_ndisplays = 1;
+  for (int i = 0; i < g_nsp; i++) g_sp[i].display = 1;
+  on_display_reconfig(2, 0, NULL);
+  clock_advance(120000);
+  assert(g_nsp == 5);
+  for (int i = 0; i < g_nsp; i++) assert(strncmp(g_sp[i].uuid, "created-", 8) != 0);
+  // Each window is folded onto the space its mirror was made for.
+  assert(g_win[0].sid == g_sp[sp_by_uuid("ug2")].sid);
+  assert(g_win[g_nwin - 1].wid == 8150 && g_win[g_nwin - 1].sid == g_sp[sp_by_uuid("ug1")].sid);
+  printf("ok    replay: unplug during a connect removes the mirrors made so far\n");
+}
+
 static void test_orphan_mirror_sweep(const char* pairs_file) {
   world_reset(pairs_file);
   g_ndisplays = 2;
@@ -724,15 +780,121 @@ static void test_orphan_mirror_sweep(const char* pairs_file) {
   world_add_space(1, "p1", false);
   world_add_space(1, "g1", true);
   world_add_space(2, "m1", true);
-  world_add_space(2, "orphan-busy", false);
-  world_add_space(2, "orphan-empty", false);
-  world_add_win(6001, g_sp[sp_by_uuid("orphan-busy")].sid);
+  world_add_space(2, "unknown", false);
+  world_add_space(2, "orphan", false);
+  FILE* f = fopen(g_pairs_path, "w");
+  assert(f && fputs("m1 g1\norphan gone\n", f) >= 0 && fclose(f) == 0);
   v_active_sid = g_sp[sp_by_uuid("g1")].sid;
 
   sync_now();
-  assert(sp_by_uuid("orphan-empty") < 0);  // empty unpaired D2 space swept
-  assert(sp_by_uuid("orphan-busy") >= 0);  // occupied unpaired D2 space preserved
-  printf("ok    replay: orphan D2 sweep destroys empty orphan and keeps occupied space\n");
+  clock_advance(1000);
+  assert(sp_by_uuid("orphan") >= 0); // the list may only be incomplete for now
+  clock_advance(2000);
+  assert(sp_by_uuid("orphan") < 0);
+  sync_now();
+  clock_advance(5000);
+  assert(sp_by_uuid("unknown") >= 0); // empty and surplus, but not on record as a mirror
+  printf("ok    replay: orphan sweep destroys a recorded mirror without its workspace and nothing else\n");
+}
+
+// Puts a fullscreen space right after prev, on prev's display, and shows it.
+static void world_enter_fullscreen(const char* prev, const char* uuid) {
+  int display = g_sp[sp_by_uuid(prev)].display;
+  world_add_space(display, uuid, false);
+  int i = sp_by_uuid(uuid), p = sp_by_uuid(prev);
+  struct sp t = g_sp[i];
+  t.fullscreen = true;
+  for (int k = i; k > p + 1; k--) g_sp[k] = g_sp[k - 1];
+  g_sp[p + 1] = t;
+  world_reindex();
+  world_set_visible(display, uuid);
+  v_active_sid = g_sp[sp_by_uuid(uuid)].sid;
+}
+
+static void assert_pairs_file(const char* want) {
+  char got[512] = "";
+  FILE* f = fopen(g_pairs_path, "r");
+  assert(f != NULL);
+  got[fread(got, 1, sizeof(got) - 1, f)] = '\0';
+  fclose(f);
+  assert(strcmp(got, want) == 0);
+}
+
+static void test_fullscreen_keeps_pairs(const char* pairs_file) {
+  const char* pairs = "fm1 fg1\nfm2 fg2\nfm3 fg3\n";
+  world_reset(pairs_file);
+  g_ndisplays = 2;
+  mirror_init_displays(2);
+  world_add_space(1, "fp", false);
+  world_add_space(1, "fg1", true);
+  world_add_space(1, "fg2", false);
+  world_add_space(1, "fg3", false);
+  world_add_space(2, "fm1", true);
+  world_add_space(2, "fm2", false);
+  world_add_space(2, "fm3", false);
+  v_active_sid = g_sp[sp_by_uuid("fg1")].sid;
+  sync_now();
+  assert_pairs_file(pairs);
+
+  // On display 2, the last mirror is empty but still a mirror; the bar keeps the numbers and marks the new item.
+  bar_record_clear();
+  world_enter_fullscreen("fm1", "full2");
+  sync_now();
+  sync_now();
+  v_active_sid = g_sp[sp_by_uuid("fg1")].sid; // focus on the other display
+  full_resync("wake");
+  assert(v_destroys == 0 && v_nsa_switches == 0);
+  assert_pairs_file(pairs);
+  assert(bar_flushed_contains("space.6 icon=\xf3\xb0\x8a\x93 "));
+  assert(bar_flushed_contains("space.7 icon=2 "));
+  char err[64] = "";
+  destroy_space(sp_by_uuid("full2"), err, sizeof(err));
+  v_destroys = 0;
+
+  // On display 1, an unplug during fullscreen still folds each mirror onto its own space.
+  world_add_win(8201, g_sp[sp_by_uuid("fm2")].sid);
+  world_add_win(8202, g_sp[sp_by_uuid("fm3")].sid);
+  world_set_visible(2, "fm1");
+  world_enter_fullscreen("fg1", "full1");
+  sync_now();
+  assert_pairs_file(pairs);
+  g_ndisplays = 1;
+  for (int i = 0; i < g_nsp; i++) g_sp[i].display = 1;
+  on_display_reconfig(2, 0, NULL);
+  clock_advance(6000);
+  assert(g_win[0].sid == g_sp[sp_by_uuid("fg2")].sid);
+  assert(g_win[1].sid == g_sp[sp_by_uuid("fg3")].sid);
+
+  // Plugging back in makes one mirror per workspace, none for the fullscreen space.
+  g_ndisplays = 2;
+  world_add_space(2, "fresh", true);
+  on_display_reconfig(2, 0, NULL);
+  clock_advance(10000);
+  int d2 = 0;
+  for (int i = 0; i < g_nsp; i++) if (g_sp[i].display == 2) d2++;
+  assert(d2 == 3 && g_sp[sp_by_uuid("full1")].pair == -1);
+  printf("ok    replay: fullscreen spaces stay out of pairing, sweep, unplug and connect\n");
+}
+
+// Runs before every other test, while render.c still holds the state a new process starts with.
+static void test_startup_restores_theater_widgets(const char* pairs_file) {
+  world_reset(pairs_file);
+  world_add_space(1, "p1", false);
+  world_add_space(1, "g1", true);
+  v_active_sid = g_sp[sp_by_uuid("g1")].sid;
+
+  v_bar_fail = true; // the bar may come up after spacesd
+  full_resync("startup");
+  v_bar_fail = false;
+  clock_advance(1000);
+  assert(bar_flushed_contains("--set battery display=all drawing=on"));
+  assert(bar_flushed_contains("--set status_bracket display=all drawing=on"));
+  assert(bar_flushed_contains("--set media.anchor display=all updates=on"));
+
+  bar_record_clear();
+  full_resync("repaint");
+  assert(!bar_flushed_contains("status_bracket"));
+  printf("ok    replay: startup shows widgets a previous spacesd hid, once\n");
 }
 
 static void test_theater_bar_single_and_dual_display(const char* pairs_file) {
@@ -745,7 +907,7 @@ static void test_theater_bar_single_and_dual_display(const char* pairs_file) {
   world_add_space(1, "g2", false);
   v_active_sid = g_sp[sp_by_uuid("g1")].sid;
   render(true);
-  assert(!bar_flushed_contains("status_bracket")); // normal startup does not spam widget updates
+  assert(!bar_flushed_contains("status_bracket")); // a full repaint leaves widgets that already show alone
 
   bar_record_clear();
   assert(theater_add(g_theater, &g_ntheater, MAX_SPACES, "g1") != NULL);
@@ -884,6 +1046,28 @@ static void test_autofocus_close_and_guards(const char* pairs_file) {
   clock_advance(20);     // next 25ms tick (t=200ms) sees order-out and focuses immediately
   assert(v_nax_focus == 1 && v_ax_focus_wids[0] == 501);
 
+  // A minimized window that comes back counts again: closing the app's other window keeps focus on the app.
+  world_reset(pairs_file);
+  g_ndisplays = 1;
+  world_add_space(1, "p1", false);
+  g1 = world_add_space(1, "g1", true);
+  sid1 = g_sp[g1].sid;
+  v_active_sid = sid1;
+  world_add_win_pid(101, sid1, 100);
+  world_add_win_pid(102, sid1, 100);
+  world_add_win_pid(201, sid1, 200);
+  v_front_pid = 100;
+  autofocus_app_activated(100);
+  world_remove_win(101);
+  autofocus_window_event(100, 101, "miniaturized");
+  clock_advance(2000);
+  world_add_win_pid(101, sid1, 100);
+  autofocus_window_event(100, 101, "deminiaturized");
+  world_remove_win(102);
+  autofocus_window_event(100, 102, "destroyed");
+  clock_advance(300);
+  assert(v_nax_focus == 0);
+
   // 3. Multi-window same app: closing 1 of 2 windows on sid1 must NOT steal focus.
   world_reset(pairs_file);
   g_ndisplays = 1;
@@ -991,20 +1175,83 @@ static void test_autofocus_close_and_guards(const char* pairs_file) {
   printf("ok    replay: autofocus on close/minimize, chain close, and all guards\n");
 }
 
+static void write_file(const char* path, const char* text) {
+  FILE* f = fopen(path, "w");
+  assert(f != NULL);
+  assert(fputs(text, f) >= 0);
+  assert(fclose(f) == 0);
+}
+
+static void set_status_file(const char* config, const char* path) {
+  char js[256];
+  if (path) snprintf(js, sizeof(js), "{\"session_status_file\": \"%s\"}", path);
+  else snprintf(js, sizeof(js), "{\"session_status_file\": null}");
+  write_file(config, js);
+  config_reload();
+  g_cfg.npapps = 0;
+  full_resync("repaint");
+}
+
+static void test_repaint_follows_session_status_path(const char* pairs_file) {
+  world_reset(pairs_file);
+  world_add_space(1, "p1", false);
+  int g1 = world_add_space(1, "g1", true);
+  world_add_win(9001, g_sp[g1].sid);
+
+  char dir[] = "/tmp/spacesd_replay_reload_XXXXXX";
+  assert(mkdtemp(dir) != NULL);
+  char config[64], old_path[64], new_path[64];
+  snprintf(config, sizeof(config), "%s/config.json", dir);
+  snprintf(old_path, sizeof(old_path), "%s/old.json", dir);
+  snprintf(new_path, sizeof(new_path), "%s/new.json", dir);
+  write_file(old_path, "{\"sessions\":{\"a\":{\"state\":\"waiting\",\"window\":9001}}}");
+  write_file(new_path, "{\"sessions\":{\"a\":{\"state\":\"unread\",\"window\":9001}}}");
+  setenv("KUUKAN_CONFIG", config, 1);
+  setenv("HOME", dir, 1);
+
+  set_status_file(config, old_path);
+  assert(g_nccm == 1 && g_ccm[0].waiting == 1);
+  set_status_file(config, NULL);
+  assert(g_nccm == 0);
+  set_status_file(config, new_path);
+  assert(g_nccm == 1 && g_ccm[0].unread == 1);
+
+  // The watcher follows too: a later write to the new file reaches the bar, one to the old file does not.
+  bar_record_clear();
+  write_file(old_path, "{\"sessions\":{}}");
+  ccm_poll();
+  assert(g_nccm == 1 && v_nbar_flushed == 0);
+  write_file(new_path, "{\"sessions\":{\"a\":{\"state\":\"idle\",\"window\":9001}}}");
+  ccm_poll();
+  assert(g_nccm == 0 && bar_flushed_contains("space.2 icon=1 "));
+
+  ccm_unwatch();
+  unsetenv("KUUKAN_CONFIG");
+  unlink(config);
+  unlink(old_path);
+  unlink(new_path);
+  rmdir(dir);
+  printf("ok    replay: repaint moves the session-status watch to the configured path\n");
+}
+
 int main(void) {
   char tmpl[] = "/tmp/spacesd_replay_pairs_XXXXXX";
   int fd = mkstemp(tmpl);
   assert(fd >= 0);
   close(fd);
 
+  test_startup_restores_theater_widgets(tmpl);
   test_render_diff_and_bar_recovery(tmpl);
   test_mirror_switch(tmpl);
   test_display_connect_yabai_lag_and_pull(tmpl);
   test_display_flap_debounce_and_reconcile(tmpl);
   test_display_disconnect_and_deferred_retry(tmpl);
+  test_unplug_during_connect(tmpl);
   test_orphan_mirror_sweep(tmpl);
+  test_fullscreen_keeps_pairs(tmpl);
   test_theater_bar_single_and_dual_display(tmpl);
   test_autofocus_close_and_guards(tmpl);
+  test_repaint_follows_session_status_path(tmpl);
 
   clock_clear();
   unlink(tmpl);
