@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Moves the live desktop, which runs the main checkout, to a commit and applies what that changes.
-# The user's to run (make try BRANCH=<branch>, make back, make deploy), never an agent's.
+# try/back are the user's to run; deploy applies main after a user-approved merge (user or agent).
 set -euo pipefail
 
 MAIN="${LIVE_MAIN:-$(dirname "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --path-format=absolute --git-common-dir)")}"
@@ -230,7 +230,6 @@ case ${1:-} in
     [[ -n "${LIVE_DRY:-}" ]] || echo "live: the desktop is back on main"
     ;;
   deploy)
-    refuse_agent deploy
     acquire_lock deploy
     clean
     [[ "$(git -C "$MAIN" symbolic-ref --short -q HEAD || true)" == main ]] \

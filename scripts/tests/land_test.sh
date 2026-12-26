@@ -18,7 +18,11 @@ expect() {
 }
 
 REPO="$T/repo"
-mkdir -p "$REPO/scripts" "$REPO/spacesd/src" "$T/vmstate"
+mkdir -p "$REPO/scripts" "$REPO/spacesd/src" "$T/vmstate" "$T/bin" "$T/agents" "$T/cfg"
+for c in make launchctl yabai sketchybar skhd; do
+  printf '#!/bin/sh\necho "$0 $*" >>"%s/ran"\n[ "$(basename "$0")" != "${FAIL:-}" ]\n' "$T" >"$T/bin/$c"
+  chmod +x "$T/bin/$c"
+done
 git -C "$T" init -q -b main repo
 cp "$ROOT/scripts/land.sh" "$REPO/scripts/land.sh"
 cp "$ROOT/scripts/live.sh" "$REPO/scripts/live.sh"
@@ -37,7 +41,8 @@ EOF
 chmod +x "$T/proj"
 
 run_land() {
-  out="$(cd "$REPO" && PROJ="$T/proj" LAND_VM_STATE_PREFIX="$T/vmstate/devkit-kuukan" \
+  out="$(cd "$REPO" && PATH="$T/bin:$PATH" PROJ="$T/proj" LAND_VM_STATE_PREFIX="$T/vmstate/devkit-kuukan" \
+    CLAUDECODE=1 LIVE_ALLOW_AGENT="" LIVE_AGENTS="$T/agents" LIVE_CONFIG_DIR="$T/cfg" \
     GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com \
     "$REPO/scripts/land.sh" "$@" 2>&1)"
 }
@@ -61,9 +66,11 @@ ps -o lstart= -p "$$" | sed 's/^ *//; s/ *$//' >"$T/vmstate/devkit-kuukan$WT_ID/
 if run_land feat1 -m "feat1"; then fail "refuses while VM running"; else expect "refuses while VM running" "wm-$WT_ID is still running" 'make -C .* stop'; fi
 rm -rf "$T/vmstate/devkit-kuukan$WT_ID"
 
-# 3. Clean land with multi-paragraph -m flags preserves commit body, closes todo, prints deploy preview.
+# 3. Clean land with multi-paragraph -m flags preserves commit body, closes todo, and runs live deploy automatically.
 run_land feat1 -m "spacesd: feat1 subject" -m "Detailed root-cause body paragraph." --todo abcd
-expect "land: multi-paragraph -m + deploy preview" 'landed feat1 on main' 'removed worktrees/feat1' 'would: make -C .*/spacesd bin/spacesd DEPLOY=1' 'next \(user\): make -C .* deploy'
+expect "land: multi-paragraph -m + auto deploy" 'landed feat1 on main' 'removed worktrees/feat1' '\+ make -C .*/spacesd bin/spacesd DEPLOY=1' '\+ launchctl kickstart' '!next \(user\):'
+[[ "$(cat "$REPO/.git/live-commit" 2>/dev/null || true)" == "$(g rev-parse main)" ]] && ok "land: deploy recorded main" || fail "land: deploy did not record main"
+[[ ! -e "$REPO/.git/land.lock" ]] && ok "land: released lock after deploy" || fail "land: left land.lock behind"
 body="$(g log -1 --format='%B')"
 grep -q 'Detailed root-cause body paragraph.' <<<"$body" && ok "land: preserved commit body" || fail "land: body lost ($body)"
 grep -qx 'todo done abcd' "$T/proj.log" && ok "land: closed --todo abcd" || fail "land: did not close todo"
@@ -77,14 +84,28 @@ if run_land stale -m "stale"; then fail "refuses un-rebased branch"; else expect
 g worktree remove --force "$REPO/worktrees/stale"
 g branch -q -D stale
 
-# 5. -F message file form works cleanly.
+# 5. -F message file form and --no-deploy work cleanly.
+prev_live="$(cat "$REPO/.git/live-commit")"
 g worktree add -q "$REPO/worktrees/fix/nested" -b fix/nested main
 echo '// nested' >>"$REPO/worktrees/fix/nested/spacesd/src/spacesd.c"
 git -C "$REPO/worktrees/fix/nested" add -A
 git -C "$REPO/worktrees/fix/nested" -c user.name=t -c user.email=t@example.com commit -q --no-gpg-sign -m "nested"
 printf 'spacesd: nested fix\n\nBody from file.\n' >"$T/msg.txt"
-run_land fix/nested -F "$T/msg.txt"
-expect "land: -F file and slashed branch cleanup" 'landed fix/nested on main' 'removed worktrees/fix/nested'
+run_land fix/nested -F "$T/msg.txt" --no-deploy
+expect "land: -F file, --no-deploy, and slashed branch cleanup" 'landed fix/nested on main' 'removed worktrees/fix/nested' 'deploy deferred with --no-deploy' '!\+ make -C'
+[[ "$(cat "$REPO/.git/live-commit")" == "$prev_live" ]] && ok "land: --no-deploy left live-commit untouched" || fail "land: --no-deploy modified live-commit"
 [[ ! -d "$REPO/worktrees/fix" ]] && ok "land: pruned empty slashed parent dir" || fail "land: left empty parent dir"
+
+# 6. A deploy failure after landing fails clearly while keeping the landed commit and releasing the lock.
+g worktree add -q "$REPO/worktrees/faildeploy" -b faildeploy main
+echo '// faildeploy' >>"$REPO/worktrees/faildeploy/spacesd/src/spacesd.c"
+git -C "$REPO/worktrees/faildeploy" add -A
+git -C "$REPO/worktrees/faildeploy" -c user.name=t -c user.email=t@example.com commit -q --no-gpg-sign -m "faildeploy"
+if FAIL="make" run_land faildeploy -m "spacesd: faildeploy"; then
+  fail "land: failed deploy must exit non-zero"
+else
+  expect "land: failed deploy reports recovery command" 'landed faildeploy on main' 'but deploy failed; fix that and run: make -C .* deploy'
+fi
+[[ ! -e "$REPO/.git/land.lock" ]] && ok "land: failed deploy released lock" || fail "land: failed deploy left land.lock behind"
 
 exit "$bad"

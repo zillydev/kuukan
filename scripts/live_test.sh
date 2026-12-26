@@ -136,10 +136,13 @@ real back
 expect "back: after a failed first deploy, applies everything" 'make -C .*/spacesd bin/spacesd DEPLOY=1' 'skhd --reload'
 rm -f "$T/repo/.git/live-commit"
 if FAIL="make" real try both; then fail "try: a failed build stops"; fi
-# Agent-shell guard refuses real live mutations, while allowing LIVE_DRY=1 previews.
+# Agent-shell guard refuses real try/back mutations, allows LIVE_DRY=1 previews, and allows deploy on main.
+rc=0
+out="$(CLAUDECODE=1 LIVE_ALLOW_AGENT="" LIVE_DRY="" LIVE_MAIN="$T/repo" "$ROOT/scripts/live.sh" try both 2>&1)" || rc=$?
+[[ "$rc" -eq 4 ]] && expect "agent guard: refuses real try (exit 4)" 'refusing to modify the live desktop' 'LIVE_DRY=1' || fail "agent guard: expected exit 4 for try, got $rc ($out)"
 rc=0
 out="$(CLAUDECODE=1 LIVE_ALLOW_AGENT="" LIVE_DRY="" LIVE_MAIN="$T/repo" "$ROOT/scripts/live.sh" back 2>&1)" || rc=$?
-[[ "$rc" -eq 4 ]] && expect "agent guard: refuses real back (exit 4)" 'refusing to modify the live desktop' 'LIVE_DRY=1' || fail "agent guard: expected exit 4, got $rc ($out)"
+[[ "$rc" -eq 4 ]] && expect "agent guard: refuses real back (exit 4)" 'refusing to modify the live desktop' 'LIVE_DRY=1' || fail "agent guard: expected exit 4 for back, got $rc ($out)"
 out="$(CLAUDECODE=1 LIVE_ALLOW_AGENT="" LIVE_DRY=1 LIVE_MAIN="$T/repo" "$ROOT/scripts/live.sh" back 2>&1)"
 expect "agent guard: allows LIVE_DRY=1 preview" 'would:'
 # deploy refuses when the main checkout is still detached from a try.
@@ -154,6 +157,11 @@ rm -rf "$T/repo/.git/land.lock"
 real back
 out="$(cat "$T/ran")"
 expect "back: after a failed try, undoes the whole branch" 'make -C .*/spacesd bin/spacesd DEPLOY=1' 'launchctl kickstart' 'sketchybar --reload'
+# On main, an agent shell can run deploy directly without LIVE_ALLOW_AGENT.
+rm -f "$T/repo/.git/live-commit"
+out="$(PATH="$T/bin:$PATH" CLAUDECODE=1 ANTIGRAVITY_AGENT=1 LIVE_ALLOW_AGENT="" LIVE_DRY="" LIVE_MAIN="$T/repo" LIVE_AGENTS="$T/agents" LIVE_CONFIG_DIR="$T/cfg" "$ROOT/scripts/live.sh" deploy 2>&1)"
+expect "agent guard: allows real deploy on main" 'make -C .*/spacesd bin/spacesd DEPLOY=1' 'launchctl bootstrap' '!refusing to modify'
+[[ "$(cat "$T/repo/.git/live-commit")" == "$(g rev-parse main)" ]] && ok "agent guard: deploy recorded main" || fail "agent guard: deploy did not record main"
 real try docs
 real back
 [[ "$(cat "$T/repo/.git/live-commit")" == "$(g rev-parse main)" ]] && ok "the record follows the checkout" || fail "the record follows the checkout"

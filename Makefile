@@ -23,11 +23,12 @@ help:
 	  '  make stop         stop and delete this checkout'\''s agent VM' \
 	  '  make proofs       replay scripts/proofs/*.sh against the agent VM' \
 	  '  make golden       (re)provision the shared wm-golden VM image' \
-	  'User-only (touches your live screen or Mac desktop):' \
+	  'Deploy (after a user-approved merge):' \
+	  '  make deploy       apply main to the live desktop after a merge' \
+	  'User-only (touches your live screen or unmerged/local live config):' \
 	  '  make dev-guided   open this checkout'\''s agent VM in a window on your screen' \
 	  '  make try BRANCH=x check BRANCH out in the main checkout and apply it' \
 	  '  make back         return the main checkout to main and apply it' \
-	  '  make deploy       apply main to the live desktop after a merge' \
 	  '  make spacelink    install/update ~/Applications/SpaceLink.app' \
 	  '  make apply        regenerate skhdrc, update SpaceLink, reload live services' \
 	  '  make install      link ~/.config to this checkout and initialize config/launchd'
@@ -123,8 +124,8 @@ dev-guided: build
 golden:
 	scripts/vm/provision-golden.sh
 
-## The live desktop runs the main checkout: try a branch on it, come back, or apply main after a merge
-## (scripts/live.sh). These change what the user is looking at, so they are the user's to run.
+## The live desktop runs the main checkout (scripts/live.sh). try/back switch it to an unmerged branch and
+## back, so they are user-only; deploy applies main after a user-approved merge (user or agent).
 try:
 	@scripts/live.sh try "$(BRANCH)"
 

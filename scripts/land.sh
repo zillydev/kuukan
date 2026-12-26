@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Land worktrees/<branch> on main as one squash commit, remove the worktree and branch, close its todos,
-# and print the dry-run live deploy preview for the user. Run from the main checkout only after the user
-# approves the merge. Never pushes and never mutates the live desktop.
+# and deploy main to the live desktop via scripts/live.sh (unless --no-deploy is passed). Run from the
+# main checkout only after the user approves the merge. Never pushes.
 set -euo pipefail
 
 PROJ="${PROJ:-proj}"
 
 usage() {
   cat >&2 <<'EOF'
-usage: scripts/land.sh <branch> (-m <msg> [-m <body...>] | -F <file> | "<msg>") [--todo <id> ...]
+usage: scripts/land.sh <branch> (-m <msg> [-m <body...>] | -F <file> | "<msg>") [--todo <id> ...] [--no-deploy]
 EOF
   exit 2
 }
@@ -24,6 +24,7 @@ shift
 
 MSG_ARGS=()
 TODOS=()
+NO_DEPLOY=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -m)
@@ -40,6 +41,10 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || usage
       TODOS+=("$2")
       shift 2
+      ;;
+    --no-deploy)
+      NO_DEPLOY=1
+      shift
       ;;
     -*)
       usage
@@ -87,12 +92,19 @@ fi
 
 main_before=""
 landed=""
+lock_held=1
+release_lock() {
+  if [[ -n "$lock_held" ]]; then
+    rm -rf "$LOCK"
+    lock_held=""
+  fi
+}
 on_exit() {
   if [[ -n "$main_before" && -z "$landed" ]]; then
     git reset -q --hard "$main_before"
     rm -f "$GIT_DIR/SQUASH_MSG"
   fi
-  rm -rf "$LOCK"
+  release_lock
 }
 trap on_exit EXIT
 trap 'exit 129' HUP
@@ -164,7 +176,10 @@ fi
 
 if [[ -x "$TOP/scripts/live.sh" ]]; then
   echo
-  echo "live deploy preview:"
-  LIVE_DRY=1 "$TOP/scripts/live.sh" deploy || true
-  echo "next (user): make -C $TOP deploy"
+  if [[ -n "$NO_DEPLOY" ]]; then
+    echo "deploy deferred with --no-deploy; run: make -C $TOP deploy"
+  else
+    release_lock
+    "$TOP/scripts/live.sh" deploy || die "landed $BRANCH on main, but deploy failed; fix that and run: make -C $TOP deploy"
+  fi
 fi
