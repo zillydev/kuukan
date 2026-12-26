@@ -120,7 +120,10 @@ static bool create_space_on(int d, char out[40], char* err, size_t errsz) {
   }
   memcpy(out, g_sp[nu].uuid, 40);
   int last = last_space_on(g_sp, g_nsp, d);
-  if (last >= 0 && last != nu) reorder_space(nu, last, err, errsz);
+  if (last >= 0 && last != nu) {
+    reorder_space(nu, last, err, errsz);
+    settled_spaces();
+  }
   return true;
 }
 
@@ -131,13 +134,13 @@ static void cmd_create(const char* name, char* reply, size_t rsz) {
     return;
   }
   if (name && *name) names_set(p_uuid, name);
-  if (!settled_spaces()) logln("create: the space list is unclear");
   int p = sp_by_uuid(p_uuid);
+  bool two = g_ndisplays >= 2;
   // Display 2 may have a spare space, such as the one it came with when there was no workspace to mirror.
-  if (g_ndisplays >= 2 && p >= 0 && g_sp[p].pair < 0 && !create_space_on(2, m_uuid, err, sizeof(err)))
+  if (two && p >= 0 && g_sp[p].pair < 0 && !create_space_on(2, m_uuid, err, sizeof(err)))
     logln("create: mirror: %s", err);
   full_resync("create");
-  mirrors_remember();
+  if (two) mirrors_remember();
   p = sp_by_uuid(p_uuid);
   if (p >= 0) {
     char freply[128] = "";
@@ -239,28 +242,20 @@ static void cmd_destroy(char* reply, size_t rsz) {
 
   char p_uuid[40];
   memcpy(p_uuid, g_sp[p].uuid, 40);
-  uint64_t p_sid = g_sp[p].sid;
   uint64_t s_sid = plan.mirror >= 0 ? g_sp[plan.mirror].sid : 0;
   uint64_t t_sid = plan.d1_target >= 0 ? g_sp[plan.d1_target].sid : 0;
+  uint64_t mt_sid = plan.mirror_target >= 0 ? g_sp[plan.mirror_target].sid : 0;
 
   // Switch both displays off via SA 0x02 before destroying (instant, no transition or MRU yank).
   g_gen++;
-  if (plan.d1_target >= 0 && g_sp[p].visible)
-    yabai_sa_space_switch(g_sp[plan.d1_target].sid);
-  if (plan.mirror >= 0 && plan.mirror_target >= 0 && g_sp[plan.mirror].visible)
-    yabai_sa_space_switch(g_sp[plan.mirror_target].sid);
-
-  for (int w = 0; w < 10; w++) {
-    usleep(30000);
-    rebuild_spaces();
-    int pi = sp_by_sid(p_sid), si = sp_by_sid(s_sid);
-    if ((pi < 0 || !g_sp[pi].visible) && (si < 0 || !g_sp[si].visible)) break;
-  }
+  if (t_sid && g_sp[p].visible)
+    yabai_sa_space_switch(t_sid);
+  if (s_sid && mt_sid && g_sp[plan.mirror].visible)
+    yabai_sa_space_switch(mt_sid);
 
   // Destroy primary first so a failure never leaves D2 short of a mirror or wipes the primary's name.
   char err[128] = "";
-  int pi = find_space(p_sid);
-  if (pi >= 0 && !destroy_space(pi, err, sizeof(err))) {
+  if (!destroy_space_to(p, t_sid, err, sizeof(err))) {
     logln("destroy: primary: %s", err);
     full_resync("destroy");
     snprintf(reply, rsz, "err: destroy: %s", err);
@@ -291,7 +286,7 @@ static void cmd_destroy(char* reply, size_t rsz) {
   if (s_sid && find_space(s_sid) >= 0) {
     int si = spare_space(s_sid, err, sizeof(err));
     // One that stays is an orphan mirror, which the sweep looks after.
-    if (si < 0 || !destroy_space(si, err, sizeof(err))) logln("destroy: mirror: %s", err);
+    if (si < 0 || !destroy_space_to(si, mt_sid, err, sizeof(err))) logln("destroy: mirror: %s", err);
   }
 
   full_resync("destroy");

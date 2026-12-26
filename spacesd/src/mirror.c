@@ -434,7 +434,7 @@ static int user_space_on_d2(void) {
       if (strcmp(known[k].mirror, g_sp[i].uuid) == 0) mirror = true;
     // One answer about its windows can be empty by mistake.
     for (int t = 0; t < 2 && !mirror; t++) {
-      if (t) usleep(30000);
+      if (t) usleep(SETTLE_US);
       rebuild_windows();
       if (win_on_sid(g_sp[i].sid) > 0) return i;
     }

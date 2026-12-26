@@ -150,12 +150,10 @@ bool rebuild_spaces(void) {
   return true;
 }
 
-#define SETTLE_US 30000 // longer than the 3 to 8 ms a wrong answer lasts
-
 bool settled_spaces(void) {
   static struct sp before[MAX_SPACES];
   int nbefore = -1, dbefore = 0;
-  for (int t = 0; t < 10; t++) {
+  for (int t = 0; t < 20; t++) {
     if (t) usleep(SETTLE_US);
     if (!rebuild_spaces() || !spaces_sound(g_sp, g_nsp)) { nbefore = -1; continue; }
     if (g_ndisplays == dbefore && spaces_same(before, nbefore, g_sp, g_nsp)) return true;
@@ -234,7 +232,7 @@ int find_space(uint64_t sid) {
   for (int t = 0; t < 4; t++) {
     int i = sp_by_sid(sid);
     if (i >= 0) return i;
-    usleep(50000);
+    usleep(SETTLE_US);
     rebuild_spaces();
   }
   return sp_by_sid(sid);
@@ -244,17 +242,26 @@ void snapshot_spaces(struct sid_set* seen) {
   seen->n = 0;
   rebuild_spaces();
   sid_set_add(seen, g_sp, g_nsp);
-  usleep(50000);
+  usleep(SETTLE_US);
   rebuild_spaces();
   sid_set_add(seen, g_sp, g_nsp);
 }
 
+// Requires two consecutive sound, identical lists agreeing on the single new space, leaving g_sp settled.
 int wait_new_space(const struct sid_set* seen) {
+  static struct sp before[MAX_SPACES];
+  int nbefore = -1, dbefore = 0;
   uint64_t last = 0;
-  for (int t = 0; t < 16; t++) {
-    wait_rebuild();
+  for (int t = 0; t < 130; t++) {
+    if (t) usleep(SETTLE_US);
+    if (!rebuild_spaces() || !spaces_sound(g_sp, g_nsp)) { nbefore = -1; last = 0; continue; }
     int nu = find_new_space_in(g_sp, g_nsp, seen);
-    if (nu >= 0 && g_sp[nu].sid == last) return nu;
+    if (nu >= 0 && g_sp[nu].sid == last
+        && g_ndisplays == dbefore && spaces_same(before, nbefore, g_sp, g_nsp))
+      return nu;
+    memcpy(before, g_sp, sizeof(before));
+    nbefore = g_nsp;
+    dbefore = g_ndisplays;
     last = nu >= 0 ? g_sp[nu].sid : 0;
   }
   return -1;
@@ -262,7 +269,7 @@ int wait_new_space(const struct sid_set* seen) {
 
 int spare_space(uint64_t sid, char* why, size_t whysz) {
   for (int t = 0; t < 2; t++) {
-    if (t) usleep(100000);
+    if (t) usleep(SETTLE_US);
     rebuild_spaces();
     rebuild_windows();
     int i = sp_by_sid(sid);
@@ -280,8 +287,8 @@ int spare_space(uint64_t sid, char* why, size_t whysz) {
 // Shows `to` instead of the space if it is on screen; true once two lists in a row have it off screen.
 static bool leave_space(uint64_t sid, uint64_t to) {
   bool asked = false;
-  // Up to 2 s for the SA socket to be back after a yabai reload, then 0.4 s for the switch.
-  for (int t = 0, left = 14, hidden = 0; t < 80 && left > 0; t++, left -= asked) {
+  // Up to 2.4 s for the SA socket to be back after a yabai reload, then 0.4 s for the switch.
+  for (int t = 0, left = 28, hidden = 0; t < 160 && left > 0; t++, left -= asked) {
     if (t) usleep(SETTLE_US);
     rebuild_spaces();
     int i = sp_by_sid(sid);
@@ -334,28 +341,34 @@ bool carry_space(int i, int display, char* err, size_t errsz) {
 }
 
 // Destroy by sid inside the Dock; avoids yabai's lagging space index map.
-bool destroy_space(int i, char* err, size_t errsz) {
+bool destroy_space_to(int i, uint64_t fallback_sid, char* err, size_t errsz) {
   uint64_t sid = g_sp[i].sid;
   int fallback = stand_in(i);
   if (SLSSpaceGetType(g_cid, sid) != 0 || fallback < 0) {
     snprintf(err, errsz, "refused: not a user space or last on its display");
     return false;
   }
-  if (!leave_space(sid, g_sp[fallback].sid)) { snprintf(err, errsz, "the space did not leave the screen"); return false; }
+  uint64_t to_sid = fallback_sid ? fallback_sid : g_sp[fallback].sid;
+  if (!leave_space(sid, to_sid)) { snprintf(err, errsz, "the space did not leave the screen"); return false; }
   for (int t = 0; t < 5; t++) {
     int w = 0;
     while (!yabai_sa_space_destroy(sid)) {
       if (++w > 20) { snprintf(err, errsz, "sa socket"); return false; }
       usleep(100000);
     }
-    for (int p = 0; p < 4; p++) {
-      usleep(50000);
+    for (int p = 0, gone = 0; p < 14; p++) {
+      if (p) usleep(SETTLE_US);
       rebuild_spaces();
-      if (sp_by_sid(sid) < 0 && find_space(sid) < 0) return true;
+      gone = sp_by_sid(sid) < 0 ? gone + 1 : 0;
+      if (gone == 2) return true;
     }
   }
   snprintf(err, errsz, "sid %llu survived destroy", (unsigned long long)sid);
   return false;
+}
+
+bool destroy_space(int i, char* err, size_t errsz) {
+  return destroy_space_to(i, 0, err, errsz);
 }
 
 void move_window(uint32_t wid, int i) {
@@ -367,13 +380,13 @@ bool yabai_agrees(int i) {
   char idx[16], out[8192], got[40];
   snprintf(idx, sizeof(idx), "%d", g_sp[i].mc);
   const char* qv[] = {"query", "--spaces", "--space", idx};
-  for (int t = 0; t < 8; t++) {
+  for (int t = 0; t < 32; t++) {
     if (yabai_query(out, sizeof(out), 4, qv)
         && yabai_parse_space_uuid(out, strlen(out), got, sizeof(got))
         && strcmp(got, g_sp[i].uuid) == 0)
       return true;
     if (yabai_silent()) return false;
-    usleep(100000);
+    usleep(25000);
   }
   logln("yabai index %d is not %.8s, refusing", g_sp[i].mc, g_sp[i].uuid);
   return false;

@@ -1742,6 +1742,43 @@ static void test_rule(void) {
   printf("ok    world: %u random runs, %d wrong answers, %d spaces destroyed, all by the rule\n", runs, faults, destroys);
 }
 
+static void test_latency(void) {
+  // Steady-state create/destroy must not stack redundant sleeps on top of the two-read settle guards.
+  world();
+  v_ndisp = 1;
+  while (v_nsp > 4) v_remove(v_nsp - 1);
+  v_show(v_active = sid_of("A"));
+  rebuild_spaces();
+  uint64_t t0 = v_us;
+  expect("1d create", run(2, "create", "fast"), "ok: created fast");
+  uint64_t c1 = (v_us - t0) / 1000;
+  v_show(v_active = sid_of("C"));
+  t0 = v_us;
+  expect("1d destroy", run(1, "destroy", NULL), "ok");
+  uint64_t d1 = (v_us - t0) / 1000;
+  if (c1 > 60 || d1 > 60) {
+    fprintf(stderr, "FAIL  world: 1-display sleep budget exceeded (create=%llums destroy=%llums)\n",
+            (unsigned long long)c1, (unsigned long long)d1);
+    abort();
+  }
+
+  world();
+  t0 = v_us;
+  expect("2d create", run(2, "create", "fast"), "ok: created fast");
+  uint64_t c2 = (v_us - t0) / 1000;
+  t0 = v_us;
+  expect("2d destroy", run(1, "destroy", NULL), "ok");
+  uint64_t d2 = (v_us - t0) / 1000;
+  if (c2 > 130 || d2 > 130) {
+    fprintf(stderr, "FAIL  world: 2-display sleep budget exceeded (create=%llums destroy=%llums)\n",
+            (unsigned long long)c2, (unsigned long long)d2);
+    abort();
+  }
+  printf("ok    world: create/destroy sleep budgets stay tight (1d %llu/%llums, 2d %llu/%llums)\n",
+         (unsigned long long)c1, (unsigned long long)d1,
+         (unsigned long long)c2, (unsigned long long)d2);
+}
+
 int main(void) {
   assert(mkdtemp(dir));
   snprintf(g_pairs_path, sizeof(g_pairs_path), "%s/mirrors", dir);
@@ -1762,6 +1799,7 @@ int main(void) {
   test_spare();
   test_frames();
   test_names();
+  test_latency();
   unlink(g_pairs_path);
   unlink(g_names_path);
   rmdir(dir);

@@ -48,6 +48,8 @@ int sp_by_uuid(const char* uuid);
 int win_on_sid(uint64_t sid);
 int visible_on_display(int display);
 
+#define SETTLE_US 15000 // longer than the 3 to 8 ms a transient SkyLight lie lasts
+
 bool rebuild_spaces(void);
 void rebuild_windows(void);
 void wait_rebuild(void);
@@ -67,6 +69,7 @@ int spare_space(uint64_t sid, char* why, size_t whysz);
 bool reorder_space(int i, int to, char* err, size_t errsz);
 bool carry_space(int i, int display, char* err, size_t errsz);
 bool destroy_space(int i, char* err, size_t errsz);
+bool destroy_space_to(int i, uint64_t fallback_sid, char* err, size_t errsz);
 void move_window(uint32_t wid, int i);
 bool yabai_agrees(int i);
 
