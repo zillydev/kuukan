@@ -1,18 +1,16 @@
 ---
 name: explore-app
-description: Use when the user asks to explore, fuzz or bug-hunt the app, to "use it like a user" to find what is broken, or after a release is cut. Walks every feature in FEATURES.md in the project's hidden agent copy, runs the proofs, pushes on the edge states around each feature, and files what breaks as TODOS.md items. It finds and files; it never fixes or merges.
+description: Use when the user asks to explore, fuzz or bug-hunt the app, to "use it like a user" to find what is broken, or after a release is cut. Walks every feature in FEATURES.md in the project's hidden agent copy, runs the proofs, pushes on the edge states around each feature, and files what breaks as `ccm todo` items. It finds and files; it never fixes or merges.
 ---
 
 # Explore the app for bugs
 
-Shared skill: identical in every own project, from `workbench/skills/explore-app`, updated with `proj sync`.
-
-This is the outer loop on top of the project's harness: use the app the way its users do, across every feature, and turn what breaks into queue items. Fixing them is ordinary work from `TODOS.md`, one item per branch, verified by the user before any merge.
+This is the outer loop on top of the project's harness: use the app the way its users do, across every feature, and turn what breaks into queue items. Fixing them is ordinary work from `ccm todo`, one item per branch, verified by the user before any merge.
 
 ## Before you start
 
 - The harness is in the project's `AGENTS.md` (definition of done): a hidden agent copy and its driver (`scripts/agent-app.sh` and `scripts/ui` on the Tauri kit). With no hidden copy, stop and say so. Never explore in a window the user sees or on their data.
-- Explore `main` as it is: `git worktree add --detach worktrees/explore-<date> main`, and start that worktree's own agent copy. Other sessions may be in the main tree.
+- Explore `main` as it is in a fresh workspace worktree (`ccm repo add kuukan`, or `git worktree add --detach <temp-dir> main` in a standalone checkout), and start that worktree's own agent copy. Other sessions may be in the main tree.
 - `FEATURES.md` is the map. Each entry says what the feature does, how a user reaches it (`Reach:`) and which proof shows it works (`Proof:`). An entry without a `Reach:` line is reached however its text suggests; note the gap in the report.
 
 ## The pass
@@ -30,11 +28,11 @@ This is the outer loop on top of the project's harness: use the app the way its 
 
 ## Filing
 
-- Look in `proj todo` and in `git log` first; don't file what is open or already fixed.
-- One item per bug, filed with `proj todo bug "<text>"` in the user's style: what you did, what you saw, what you expected, the seed scenario, and a screenshot. Copy the screenshot to the main checkout's `screenshots/explore-<date>-<n>.png` and reference it as `ref: screenshots/…`, since the agent copy's state dir is wiped on the next start.
-- A design opinion is not a bug. List suggestions in the report, not in `TODOS.md`.
+- Look in `ccm todo ls` and in `git log` first; don't file what is open or already fixed.
+- One item per bug, filed with `ccm todo bug "<text>"` in the user's style: what you did, what you saw, what you expected, the seed scenario, and a screenshot. Attach the screenshot with `ccm todo attach <id> <path>` (or copy it to a persistent scratch path), since the agent copy's state dir is wiped on the next start.
+- A design opinion is not a bug. List suggestions in the report, not in `ccm todo`.
 - A failure the harness causes (a click that lands wrong, a copy that can't reach a state) is a harness gap: report it as one, not as an app bug.
 
 ## Finish
 
-Stop the agent copy, remove the worktree (`git worktree remove`), and report: the proofs' results, the items filed per area with their screenshot paths, harness gaps, suggestions, and what could not be explored (native menus, drag and drop, anything the project's `AGENTS.md` lists as out of the agent copy's reach).
+Stop the agent copy, clean up any temporary worktree (`git worktree remove` in a standalone checkout), and report: the proofs' results, the items filed per area with their screenshot paths, harness gaps, suggestions, and what could not be explored (native menus, drag and drop, anything the project's `AGENTS.md` lists as out of the agent copy's reach).

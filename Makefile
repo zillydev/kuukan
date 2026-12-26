@@ -173,5 +173,9 @@ install:
 	  else ln -s "$$t" "$$l" && echo "linked $$l -> $$t"; fi; \
 	fi
 	@plist="$$HOME/Library/LaunchAgents/dev.zilly.spacesd.plist"; \
-	sed "s|@SPACESD_BIN@|$(CURDIR)/spacesd/bin/spacesd|g" "$(CURDIR)/spacesd/launchd/dev.zilly.spacesd.plist.in" > "$$plist" && echo "rendered $$plist"
+	if [ -L "$$plist" ]; then \
+	  echo "ok $$plist (symlink to $$(readlink "$$plist"), kept existing)"; \
+	else \
+	  sed "s|@SPACESD_BIN@|$(CURDIR)/spacesd/bin/spacesd|g" "$(CURDIR)/spacesd/launchd/dev.zilly.spacesd.plist.in" > "$$plist" && echo "rendered $$plist"; \
+	fi
 	@spacesd/scripts/setup-codesign.sh

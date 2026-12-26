@@ -81,6 +81,15 @@ real try plist
 grep -q "<string>$T/repo/spacesd/bin/spacesd</string>" "$T/agents/dev.zilly.spacesd.plist" \
   && ok "plist: @SPACESD_BIN@ rendered to checkout path" || fail "plist: @SPACESD_BIN@ not rendered"
 real back
+# A symlinked plist (e.g. managed by dotfiles) must never be overwritten through the symlink.
+echo 'managed-by-dotfiles' >"$T/managed.plist"
+ln -sfn "$T/managed.plist" "$T/agents/dev.zilly.spacesd.plist"
+real try plist
+expect "plist: preserves externally managed symlink" 'keeping externally managed plist symlink' 'launchctl bootstrap'
+[[ -L "$T/agents/dev.zilly.spacesd.plist" && "$(cat "$T/managed.plist")" == "managed-by-dotfiles" ]] \
+  && ok "plist: symlink and target untouched" || fail "plist: symlink or target was clobbered"
+real back
+rm -f "$T/agents/dev.zilly.spacesd.plist" "$T/managed.plist"
 rm -f "$T/repo/.git/live-commit"
 live try docs
 expect "try: nothing the desktop runs" 'nothing on the desktop changes' '!would:'

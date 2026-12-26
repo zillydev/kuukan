@@ -159,7 +159,7 @@ See [docs/specs/2026-08-30-spacesd-design.md](docs/specs/2026-08-30-spacesd-desi
    ```sh
    make install
    ```
-   This links `~/.config/sketchybar`, `~/.config/yabai`, `~/.config/kuukan/spacesd`, and `~/.config/kuukan/config.default.json`, creates `~/.config/kuukan/config.json` (if not already present), renders `~/.config/kuukan/skhdrc` (linked at `~/.config/skhd/skhdrc`), renders `~/Library/LaunchAgents/dev.zilly.spacesd.plist` with your checkout's path, creates `spacesd-selfsign` in your login keychain (so the Accessibility grant persists across rebuilds), and installs `~/Applications/SpaceLink.app` when `link_router.enabled` is true.
+   This links `~/.config/sketchybar`, `~/.config/yabai`, `~/.config/kuukan/spacesd`, and `~/.config/kuukan/config.default.json`, creates `~/.config/kuukan/config.json` (if not already present), renders `~/.config/kuukan/skhdrc` (linked at `~/.config/skhd/skhdrc`), renders `~/Library/LaunchAgents/dev.zilly.spacesd.plist` with your checkout's path (keeping an existing symlink untouched, e.g. when managed by `dotfiles`), creates `spacesd-selfsign` in your login keychain (so the Accessibility grant persists across rebuilds), and installs `~/Applications/SpaceLink.app` when `link_router.enabled` is true.
 
 3. **Build helpers and `spacesd`:**
    ```sh

@@ -33,15 +33,29 @@ g() { git -C "$REPO" "$@"; }
 commit() { g add -A && g -c user.name=t -c user.email=t@example.com commit -q --no-gpg-sign -m "$1"; }
 commit "base"
 
-# Fake proj CLI logging todo-done calls.
-cat >"$T/proj" <<EOF
+# Fake ccm CLI logging todo-done calls (and emulating repo land in space mode).
+cat >"$T/ccm" <<EOF
 #!/bin/sh
-echo "\$*" >>"$T/proj.log"
+set -e
+printf '%s|ccm %s\n' "\$(pwd -P)" "\$*" >>"$T/ccm.log"
+[ "\$1 \$2" = "repo land" ] || exit 0
+repo="\${SPACE_REPO:?}"
+branch=\$(git -C "worktrees/\$3" symbolic-ref --short HEAD)
+if [ ! -e "\$(pwd -P).land.json" ]; then
+  git -C "\$repo" merge --squash -q "\$branch" >/dev/null
+  git -C "\$repo" -c user.name=t -c user.email=t@example.com commit -q --no-gpg-sign -m "\$5"
+  git -C "\$repo" push -q origin main
+  printf '{\n  "dir": "%s",\n  "branch": "%s"\n}' "\$3" "\$branch" >"\$(pwd -P).land.json"
+fi
+[ -z "\${STUB_LAND_STOPS:-}" ] || { echo "ccm stopped" >&2; exit 1; }
+rm "\$(pwd -P).land.json"
+git -C "\$repo" worktree remove "\$(pwd -P)/worktrees/\$3"
+git -C "\$repo" branch -q -D "\$branch"
 EOF
-chmod +x "$T/proj"
+chmod +x "$T/ccm"
 
 run_land() {
-  out="$(cd "$REPO" && PATH="$T/bin:$PATH" PROJ="$T/proj" LAND_VM_STATE_PREFIX="$T/vmstate/devkit-kuukan" \
+  out="$(cd "$REPO" && PATH="$T/bin:$PATH" CCM="$T/ccm" LAND_VM_STATE_PREFIX="$T/vmstate/devkit-kuukan" \
     CLAUDECODE=1 LIVE_ALLOW_AGENT="" LIVE_AGENTS="$T/agents" LIVE_CONFIG_DIR="$T/cfg" \
     GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com \
     "$REPO/scripts/land.sh" "$@" 2>&1)"
@@ -73,7 +87,7 @@ expect "land: multi-paragraph -m + auto deploy" 'landed feat1 on main' 'removed 
 [[ ! -e "$REPO/.git/land.lock" ]] && ok "land: released lock after deploy" || fail "land: left land.lock behind"
 body="$(g log -1 --format='%B')"
 grep -q 'Detailed root-cause body paragraph.' <<<"$body" && ok "land: preserved commit body" || fail "land: body lost ($body)"
-grep -qx 'todo done abcd' "$T/proj.log" && ok "land: closed --todo abcd" || fail "land: did not close todo"
+grep -q '|ccm todo done abcd$' "$T/ccm.log" && ok "land: closed --todo abcd via ccm" || fail "land: did not close todo"
 
 # 4. Un-rebased branch is refused when main has moved ahead.
 g worktree add -q "$REPO/worktrees/stale" -b stale main~1
@@ -107,5 +121,65 @@ else
   expect "land: failed deploy reports recovery command" 'landed faildeploy on main' 'but deploy failed; fix that and run: make -C .* deploy'
 fi
 [[ ! -e "$REPO/.git/land.lock" ]] && ok "land: failed deploy released lock" || fail "land: failed deploy left land.lock behind"
+
+# 7. Space mode (<space>/repos/<uuid-v7>): delegates squash/push/cleanup to ccm repo land, preserves multi-paragraph
+#    messages, checks origin/main ancestry, retries interrupted .land.json, closes todos via ccm, and deploys.
+SPACE="$T/space"
+SREPO="$SPACE/repos/01a2aa7b-0000-7ccd-8e74-7003bf85c6d4"
+SWORK="$SPACE/w/ws1"
+SWT="$SWORK/worktrees/kuukan"
+mkdir -p "$SPACE/repos" "$SWORK/worktrees"
+git init -q --bare "$T/origin.git"
+git init -q -b main "$SREPO"
+mkdir -p "$SREPO/scripts" "$SREPO/spacesd/src"
+cp "$ROOT/scripts/land.sh" "$SREPO/scripts/land.sh"
+cp "$ROOT/scripts/live.sh" "$SREPO/scripts/live.sh"
+chmod +x "$SREPO/scripts/land.sh" "$SREPO/scripts/live.sh"
+echo 'int main(void) { return 0; }' >"$SREPO/spacesd/src/spacesd.c"
+git -C "$SREPO" add -A
+git -C "$SREPO" -c user.name=t -c user.email=t@example.com commit -q --no-gpg-sign -m "base"
+git -C "$SREPO" remote add origin "$T/origin.git"
+git -C "$SREPO" push -q origin main
+
+run_space_land() {
+  out="$(cd "$SREPO" && PATH="$T/bin:$PATH" CCM="$T/ccm" SPACE_REPO="$SREPO" LAND_VM_STATE_PREFIX="$T/vmstate/devkit-kuukan" \
+    CLAUDECODE=1 LIVE_ALLOW_AGENT="" LIVE_AGENTS="$T/agents" LIVE_CONFIG_DIR="$T/cfg" \
+    GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com \
+    "$SREPO/scripts/land.sh" "$@" 2>&1)"
+}
+
+git -C "$SREPO" worktree add -q -b feat/space "$SWT" main
+echo '// space' >>"$SWT/spacesd/src/spacesd.c"
+git -C "$SWT" add -A
+git -C "$SWT" -c user.name=t -c user.email=t@example.com commit -q --no-gpg-sign -m "space change"
+
+# Origin moved ahead on another machine -> refused before ccm repo land runs.
+git clone -q -b main "$T/origin.git" "$T/other"
+echo 'remote note' >"$T/other/remote.txt"
+git -C "$T/other" add -A
+git -C "$T/other" -c user.name=t -c user.email=t@example.com commit -q --no-gpg-sign -m "remote"
+git -C "$T/other" push -q origin main
+: >"$T/ccm.log"
+if run_space_land feat/space -m "spacesd: space"; then
+  fail "space: refuses branch behind origin/main"
+else
+  expect "space: refuses branch behind origin/main" 'main has moved on origin'
+fi
+[[ ! -s "$T/ccm.log" ]] && ok "space: refusal did not invoke ccm" || fail "space: refusal invoked ccm"
+
+# Fast-forward main, rebase branch, test interrupted .land.json recovery + clean completion.
+git -C "$SREPO" pull -q --ff-only origin main
+git -C "$SWT" rebase -q main
+if STUB_LAND_STOPS=1 run_space_land feat/space -m "spacesd: space subject" -m "Space body." --todo ef56; then
+  fail "space: interrupted ccm repo land must fail"
+else
+  expect "space: interrupted land points to retry" 'origin accepted feat/space' 'run this again'
+fi
+: >"$T/ccm.log"
+run_space_land feat/space -m "spacesd: space subject" -m "Space body." --todo ef56
+expect "space: retry finishes land, closes todo, deploys" 'landed feat/space on main and origin/main' '\+ make -C .*/spacesd bin/spacesd DEPLOY=1' '!not pushed'
+[[ "$(git -C "$SREPO" log -1 --format='%B')" == *"Space body."* ]] && ok "space: preserved multi-paragraph message" || fail "space: lost message body"
+grep -q '|ccm todo done ef56$' "$T/ccm.log" && ok "space: closed --todo ef56 via ccm" || fail "space: did not close todo"
+[[ ! -e "$SREPO/.git/land.lock" ]] && ok "space: released lock" || fail "space: left land.lock behind"
 
 exit "$bad"

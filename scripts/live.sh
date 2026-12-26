@@ -69,6 +69,10 @@ render_plist() {
   local commit=$1
   local src="$MAIN/spacesd/launchd/dev.zilly.spacesd.plist.in"
   local dst="$AGENTS/dev.zilly.spacesd.plist"
+  if [[ -L "$dst" ]]; then
+    echo "live: keeping externally managed plist symlink $dst -> $(readlink "$dst")"
+    return 0
+  fi
   if git -C "$MAIN" cat-file -e "$commit:spacesd/launchd/dev.zilly.spacesd.plist.in" 2>/dev/null; then
     if [[ -n "${LIVE_DRY:-}" ]]; then
       echo "would: render $src -> $dst"
