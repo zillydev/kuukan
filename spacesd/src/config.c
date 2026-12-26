@@ -67,6 +67,7 @@ void config_init_defaults(struct kuukan_config* cfg, const char* home) {
   cfg->w_volume = true;
   cfg->w_cpu_ram = true;
   cfg->w_theme = true;
+  cfg->w_okiro = true;
   cfg->w_media = true;
   static const char* const def_todos[2] = {"todo.personal", "todo.work"};
   cfg->ntodos = 2;
@@ -208,6 +209,8 @@ static void parse_widgets(struct kuukan_config* cfg, const char* js,
       parse_widget_enabled(&cfg->w_cpu_ram, js, tok, ntok, val);
     else if (tok_eq(js, &tok[key], "theme") && tok[val].type == JSMN_OBJECT)
       parse_widget_enabled(&cfg->w_theme, js, tok, ntok, val);
+    else if (tok_eq(js, &tok[key], "okiro") && tok[val].type == JSMN_OBJECT)
+      parse_widget_enabled(&cfg->w_okiro, js, tok, ntok, val);
     else if (tok_eq(js, &tok[key], "media") && tok[val].type == JSMN_OBJECT)
       parse_widget_enabled(&cfg->w_media, js, tok, ntok, val);
     else if (tok_eq(js, &tok[key], "todos") && tok[val].type == JSMN_ARRAY)

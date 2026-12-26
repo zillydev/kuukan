@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-for item in clock cpu_percent ram_percent volume app.Slack app.Discord app.Beeper theme todo.work todo.personal media.anchor; do
+for item in clock cpu_percent ram_percent volume app.Slack app.Discord app.Beeper theme okiro todo.work todo.personal media.anchor; do
   out="$(scripts/ui bar --query "$item")"
   grep -q '"drawing": "on"' <<<"$out" || { echo "item $item missing or not drawing"; exit 1; }
   echo "ok $item"

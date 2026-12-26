@@ -42,13 +42,15 @@ if [[ -z "$was_running" ]]; then
   started_vm=1
 fi
 
-# What a proof may leave behind and a service restart keeps: windows, extra spaces, user config, and SpaceLink state.
+# What a proof may leave behind and a service restart keeps: windows, extra spaces, user config, okiro, and SpaceLink state.
 RESET='pkill -x virtualdisplay && while [ "$(yabai -m query --displays | jq length)" -gt 1 ]; do sleep 0.2; done
 pkill -x TextEdit 2>/dev/null
 pkill -x Terminal 2>/dev/null
 pkill -x Calculator 2>/dev/null
 pkill -x "Microsoft Edge" 2>/dev/null
 pkill -f "http.server 8765" 2>/dev/null
+pkill -x okiro 2>/dev/null; while pgrep -x okiro >/dev/null; do sleep 0.1; done
+rm -rf /tmp/okiro-proof* ~/.local/bin/okiro
 # talagentd reopens the windows of an app and its native fullscreen, whatever the app itself saved.
 while pgrep -x TextEdit >/dev/null || pgrep -x Terminal >/dev/null; do sleep 0.1; done
 killall talagentd 2>/dev/null; rm -rf ~/Library/Daemon\ Containers/*/Data/Library/Saved\ Application\ State/*.savedState

@@ -85,7 +85,7 @@ Native macOS fullscreen hides SketchyBar, which blinds you to agent status on ot
 
 ### 8. Quiet-until-clicked status popups
 
-Everything else stays unobtrusive in the notch-aware bar until you click it: Markdown todo checklists (`Doing` + `To-do`), now-playing media controls, volume + battery + Bluetooth headphone battery (including Sony RFCOMM V2 battery reads), a month calendar, and a one-click light/dark theme toggle.
+Everything else stays unobtrusive in the notch-aware bar until you click it: Markdown todo checklists (`Doing` + `To-do`), now-playing media controls, volume + battery + Bluetooth headphone battery (including Sony RFCOMM V2 battery reads), a month calendar, and one-click toggles for keep-awake and the light/dark theme.
 
 <table>
   <tr>
@@ -214,6 +214,7 @@ make apply
     "volume": { "enabled": true },
     "cpu_ram": { "enabled": true },
     "theme": { "enabled": true, "shortcut": "Toggle Appearance" },
+    "okiro": { "enabled": true, "bin": "~/.local/bin/okiro" },
     "media": { "enabled": true, "app": "Music" },
     "todos": [
       { "id": "todo.personal", "icon": "󰋜", "file": "~/Notes/Personal/Todos.md" },
@@ -237,6 +238,12 @@ make apply
 ### Todo file format
 
 Each entry in `widgets.todos` reads a Markdown checklist with optional `## Doing`, `## To-do`, and `## Completed` headings (`- [ ]` open items, `- [x]` completed items). Set `"todos": []` to disable the todo widget group.
+
+### Keep-awake widget
+
+`widgets.okiro` controls the `okiro` keep-awake daemon: `bin` is its program, and `"enabled": false` removes the widget. Click the icon to start or end a session: a muted sleep icon means idle, a yellow coffee cup means the Mac is kept awake. Without a running daemon the icon is muted and a click does nothing; if the daemon is killed mid-session, the cup stays until the next click, bar reload or daemon restart.
+
+The daemon reads its own settings from `~/.config/okiro/config.json` and applies them when you save, for example `{"default_duration": "1h", "allow_display_sleep": false}` for one-hour sessions that also keep the display on.
 
 ## Default Keybindings
 

@@ -21,6 +21,7 @@ struct kuukan_config {
   bool w_volume;
   bool w_cpu_ram;
   bool w_theme;
+  bool w_okiro;
   bool w_media;
   char todos[MAX_TODOS][64];
   int ntodos;

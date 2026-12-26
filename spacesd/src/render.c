@@ -131,13 +131,22 @@ static void emit_theater_bar_items(enum theater_bar_mode mode, const char* csv) 
     emit_hideable_item("ram_percent", false, mode, csv);
     emit_hideable_item("cpu_bracket", false, mode, csv);
   }
-  if (g_cfg.w_theme || g_cfg.ntodos > 0)
+  if (g_cfg.w_theme || g_cfg.w_okiro || g_cfg.ntodos > 0)
     emit_hideable_item("spacer.notch_gap", false, mode, csv);
   if (g_cfg.w_theme) {
     emit_hideable_item("theme", false, mode, csv);
     emit_hideable_item("theme_bracket", false, mode, csv);
   }
-  if (g_cfg.w_theme && g_cfg.ntodos > 0)
+  // One spacer per pair of neighbours, named as sketchybarrc adds them.
+  if (g_cfg.w_theme && g_cfg.w_okiro)
+    emit_hideable_item("spacer.theme_okiro", false, mode, csv);
+  if (g_cfg.w_okiro) {
+    emit_hideable_item("okiro", false, mode, csv);
+    emit_hideable_item("okiro_bracket", false, mode, csv);
+  }
+  if (g_cfg.w_okiro && g_cfg.ntodos > 0)
+    emit_hideable_item("spacer.okiro_todo", false, mode, csv);
+  if (g_cfg.w_theme && !g_cfg.w_okiro && g_cfg.ntodos > 0)
     emit_hideable_item("spacer.theme_todo", false, mode, csv);
   if (g_cfg.ntodos > 0) {
     for (int i = 0; i < g_cfg.ntodos; i++)

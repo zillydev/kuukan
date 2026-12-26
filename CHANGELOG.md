@@ -7,6 +7,7 @@ What changed in each release, written for people using kuukan. Build-time and in
 ## Unreleased
 
 ### Added
+- **Keep-awake widget (`okiro`):** an icon left of the notch, between the todos and the theme toggle, keeps the Mac awake through the `okiro` daemon. Click it to start or end a session: a muted sleep icon means idle, a yellow coffee cup means the Mac is kept awake. `~/.config/okiro/config.json` sets how long a session lasts and whether the display may sleep. Set `widgets.okiro.bin` to the program's path, or `widgets.okiro.enabled` to `false` to remove it.
 - **Auto-focus remaining window on close/minimize:** when the frontmost app closes or minimizes its last window on the active Space while staying open (such as with another window on a different Space), `spacesd` focuses the topmost remaining visible window on that Space without switching Spaces.
 - **Theater mode (`shift+alt+f`):** per-Space, per-display toggle that maximizes and centers the focused window below SketchyBar (accounting for aspect-ratio-locked players like `mpv`) over a solid-black backdrop behind all windows, while hiding every bar widget except the space strip, pinned app icons, and date/time until manually toggled off.
 - **Active-Space link routing (SpaceLink):** with `link_router.enabled` set in `config.json` and SpaceLink chosen as the default web browser, links open as a tab in that Space's Edge window (or a new Edge window when the Space has none) instead of switching Spaces.

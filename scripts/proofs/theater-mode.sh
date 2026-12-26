@@ -53,7 +53,7 @@ for item in space.2 app.Slack app.Discord app.Beeper apps_bracket clock; do
   scripts/ui until "sketchybar --query '$item' | jq -e '.geometry.drawing == \"on\"'" >/dev/null \
     || { echo "expected kept item $item to stay drawing=on"; exit 1; }
 done
-for item in battery volume status_bracket cpu_percent ram_percent cpu_bracket theme theme_bracket todo.personal todo.work todo_bracket media.spacer; do
+for item in battery volume status_bracket cpu_percent ram_percent cpu_bracket spacer.notch_gap theme theme_bracket spacer.theme_okiro okiro okiro_bracket spacer.okiro_todo todo.personal todo.work todo_bracket media.spacer; do
   scripts/ui until "sketchybar --query '$item' | jq -e '.geometry.drawing == \"off\"'" >/dev/null \
     || { echo "expected hidden item $item to be drawing=off"; exit 1; }
 done
@@ -76,6 +76,10 @@ scripts/ui until 'yabai -m query --windows | jq -e "any(.[]; .app == \"TextEdit\
 scripts/ui until 'sketchybar --query cpu_percent | jq -e ".geometry.drawing == \"on\""' >/dev/null
 scripts/ui until 'sketchybar --query media.anchor | jq -e ".geometry.associated_display_mask == 0 and .scripting.updates == \"on\""' >/dev/null \
   || { echo "theater OFF did not restore media.anchor display/updates"; exit 1; }
+for item in spacer.notch_gap theme theme_bracket spacer.theme_okiro okiro okiro_bracket spacer.okiro_todo todo_bracket; do
+  scripts/ui until "sketchybar --query '$item' | jq -e '.geometry.drawing == \"on\"'" >/dev/null \
+    || { echo "theater OFF did not restore $item"; exit 1; }
+done
 echo "ok shift+alt+f off -> frame and bar restored"
 
 # 3. Fixed-size window (Calculator) centers in usable rect; black margin absorbs clicks without defocusing.

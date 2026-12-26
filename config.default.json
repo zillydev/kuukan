@@ -32,6 +32,7 @@
     "volume": { "enabled": true },
     "cpu_ram": { "enabled": true },
     "theme": { "enabled": true, "shortcut": "Toggle Appearance" },
+    "okiro": { "enabled": true, "bin": "~/.local/bin/okiro" },
     "media": { "enabled": true, "app": "YouTube Music" },
     "todos": [
       { "id": "todo.personal", "icon": "󰋜", "file": "~/Obsidian/Personal/Todos.md" },

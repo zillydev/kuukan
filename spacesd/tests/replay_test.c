@@ -917,6 +917,8 @@ static void test_theater_bar_single_and_dual_display(const char* pairs_file) {
   assert(bar_flushed_contains("--set status_bracket drawing=off"));
   assert(bar_flushed_contains("--set cpu_bracket drawing=off"));
   assert(bar_flushed_contains("--set theme drawing=off"));
+  assert(bar_flushed_contains("--set okiro drawing=off"));
+  assert(bar_flushed_contains("--set okiro_bracket drawing=off"));
   assert(bar_flushed_contains("--set todo.personal drawing=off popup.drawing=off"));
   assert(bar_flushed_contains("--set todo.work drawing=off popup.drawing=off"));
   assert(bar_flushed_contains("--set media.anchor display=0 updates=off popup.drawing=off"));
@@ -932,6 +934,8 @@ static void test_theater_bar_single_and_dual_display(const char* pairs_file) {
   assert(g_ntheater == 1);
   assert(bar_flushed_contains("--set status_bracket display=all drawing=on"));
   assert(bar_flushed_contains("--set media.anchor display=all updates=on"));
+  assert(bar_flushed_contains("--set okiro display=all drawing=on"));
+  assert(bar_flushed_contains("--set okiro_bracket display=all drawing=on"));
 
   // Switch back to g1 -> minimal bar returns.
   bar_record_clear();
@@ -967,6 +971,8 @@ static void test_theater_bar_single_and_dual_display(const char* pairs_file) {
   assert(theater_add(g_theater, &g_ntheater, MAX_SPACES, "g1") != NULL);
   render(false);
   assert(bar_flushed_contains("--set status_bracket display=2 drawing=on"));
+  assert(bar_flushed_contains("--set okiro display=2 drawing=on"));
+  assert(!bar_flushed_contains("--set okiro display=2 drawing=on popup.drawing"));
   assert(bar_flushed_contains("--set media.anchor display=2 updates=on popup.drawing=off"));
 
   bar_record_clear();
@@ -977,6 +983,35 @@ static void test_theater_bar_single_and_dual_display(const char* pairs_file) {
   assert(g_ntheater == 0);
   assert(bar_flushed_contains("--set status_bracket display=all drawing=on"));
   printf("ok    replay: theater bar visibility across space switch, recovery, dual display, and destroy\n");
+}
+
+// The bar rejects a --set of an item it does not have, so only the spacers sketchybarrc adds may be named.
+static void test_theater_bar_notch_groups(const char* pairs_file) {
+  for (int on = 0; on < 8; on++) {
+    bool theme = on & 1, okiro = on & 2, todos = on & 4;
+    world_reset(pairs_file);
+    g_cfg.w_theme = theme;
+    g_cfg.w_okiro = okiro;
+    if (!todos) g_cfg.ntodos = 0;
+    mirror_init_displays(1);
+    world_add_space(1, "p1", false);
+    world_add_space(1, "g1", true);
+    v_active_sid = g_sp[sp_by_uuid("g1")].sid;
+    render(true);
+    bar_record_clear();
+    assert(theater_add(g_theater, &g_ntheater, MAX_SPACES, "g1") != NULL);
+    render(false);
+    assert(bar_flushed_contains("--set spacer.notch_gap drawing=off") == (theme || okiro || todos));
+    assert(bar_flushed_contains("--set theme_bracket drawing=off") == theme);
+    assert(bar_flushed_contains("--set okiro drawing=off") == okiro);
+    assert(!bar_flushed_contains("--set okiro drawing=off popup.drawing"));
+    assert(bar_flushed_contains("--set okiro_bracket drawing=off") == okiro);
+    assert(bar_flushed_contains("--set todo_bracket drawing=off") == todos);
+    assert(bar_flushed_contains("--set spacer.theme_okiro drawing=off") == (theme && okiro));
+    assert(bar_flushed_contains("--set spacer.okiro_todo drawing=off") == (okiro && todos));
+    assert(bar_flushed_contains("--set spacer.theme_todo drawing=off") == (theme && !okiro && todos));
+  }
+  printf("ok    replay: theater hides exactly the enabled groups left of the notch and the spacers between them\n");
 }
 
 static void test_autofocus_close_and_guards(const char* pairs_file) {
@@ -1250,6 +1285,7 @@ int main(void) {
   test_orphan_mirror_sweep(tmpl);
   test_fullscreen_keeps_pairs(tmpl);
   test_theater_bar_single_and_dual_display(tmpl);
+  test_theater_bar_notch_groups(tmpl);
   test_autofocus_close_and_guards(tmpl);
   test_repaint_follows_session_status_path(tmpl);
 

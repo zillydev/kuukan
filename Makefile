@@ -98,6 +98,7 @@ test: lint build build/spacelink-test
 	python3 -B scripts/tests/check_test.py
 	build/spacelink-test
 	scripts/tests/user_config_test.sh
+	scripts/tests/okiro_test.sh
 	$(MAKE) -C spacesd test
 	scripts/tests/render_skhdrc_test.sh
 	scripts/live_test.sh

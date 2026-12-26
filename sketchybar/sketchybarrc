@@ -26,6 +26,8 @@ CFG="$("$MERGED_CFG")"
   IFS= read -r W_CPU_RAM
   IFS= read -r W_THEME
   IFS= read -r THEME_SHORTCUT
+  IFS= read -r W_OKIRO
+  IFS= read -r OKIRO_BIN
   IFS= read -r W_MEDIA
   IFS= read -r MEDIA_APP
   IFS= read -r W_LOCK
@@ -49,11 +51,14 @@ CFG="$("$MERGED_CFG")"
   ((if .widgets.cpu_ram.enabled == false then false else true end) | tostring),
   ((if .widgets.theme.enabled == false then false else true end) | tostring),
   (.widgets.theme.shortcut // "Toggle Appearance"),
+  ((if .widgets.okiro.enabled == false then false else true end) | tostring),
+  (.widgets.okiro.bin // "~/.local/bin/okiro"),
   ((if .widgets.media.enabled == false then false else true end) | tostring),
   (.widgets.media.app // "YouTube Music"),
   ((if .widgets.lock_animation.enabled == false then false else true end) | tostring)
 ' <<<"$CFG")
 
+OKIRO_BIN="${OKIRO_BIN/#\~/$HOME}"
 TRANSPARENT=0x00000000
 PLUGIN_DIR="$HOME/.config/sketchybar/plugins"
 SPACESD="${SPACESD:-$HOME/.config/kuukan/spacesd/bin/spacesd}"
@@ -320,21 +325,36 @@ if ((${#PAPP_ITEMS[@]} > 0)); then
              --set apps_bracket background.color="$SURFACE0" background.corner_radius=5 background.height=26
 fi
 
-# ===== Todo + Theme switcher (left of notch) =====
-if [[ "$W_THEME" == "true" || ${#TODO_IDS[@]} -gt 0 ]]; then
-  sketchybar --add item spacer.notch_gap q \
-             --set spacer.notch_gap width=20 icon.drawing=off label.drawing=off background.drawing=off
+# ===== Todo + Keep-awake + Theme switcher (left of notch) =====
+# spacesd hides these groups and spacers by name in Theater mode (emit_theater_bar_items in render.c).
+add_notch_spacer() {
+  sketchybar --add item "spacer.$1" q \
+             --set "spacer.$1" width="$2" icon.drawing=off label.drawing=off background.drawing=off
+}
+
+if [[ "$W_THEME" == "true" || "$W_OKIRO" == "true" || ${#TODO_IDS[@]} -gt 0 ]]; then
+  add_notch_spacer notch_gap 20
 fi
+
+# Theme and keep-awake swap glyphs of different widths: a fixed width keeps the buttons the same size, and the
+# left padding and y_offset centre the ink, which the font draws low and to the left.
+notch_button=(
+  "icon.font=$FONT:Medium:18.0"
+  icon.width=32
+  icon.align=center
+  icon.padding_left=2
+  icon.padding_right=0
+  icon.y_offset=1
+  label=
+  label.drawing=off
+  background.drawing=off
+)
 
 if [[ "$W_THEME" == "true" ]]; then
   sketchybar --add item theme q \
              --set theme icon="󰖔" \
-                         icon.font="$FONT:Medium:18.0" \
                          icon.color="$MAUVE" \
-                         icon.padding_left=8 \
-                         icon.padding_right=8 \
-                         label.drawing=off \
-                         background.drawing=off \
+                         "${notch_button[@]}" \
                          update_freq=30 \
                          script="$PLUGIN_DIR/theme.sh '$THEME_SHORTCUT' '$MAUVE' '$YELLOW'" \
              --subscribe theme mouse.clicked \
@@ -342,9 +362,27 @@ if [[ "$W_THEME" == "true" ]]; then
              --set theme_bracket background.color="$SURFACE0" background.corner_radius=5 background.height=26
 fi
 
-if [[ "$W_THEME" == "true" && ${#TODO_IDS[@]} -gt 0 ]]; then
-  sketchybar --add item spacer.theme_todo q \
-             --set spacer.theme_todo width=6 icon.drawing=off label.drawing=off background.drawing=off
+if [[ "$W_OKIRO" == "true" ]]; then
+  [[ "$W_THEME" == "true" ]] && add_notch_spacer theme_okiro 6
+
+  okiro_script="$PLUGIN_DIR/okiro.sh $(printf '%q ' "$OKIRO_BIN" "$SUBTEXT")"
+  # The daemon pushes the icon and its colour; until it answers, the item looks idle.
+  sketchybar --add item okiro q \
+             --set okiro icon="󰒲" \
+                         icon.color="$SUBTEXT" \
+                         "${notch_button[@]}" \
+                         script="$okiro_script" \
+             --subscribe okiro mouse.clicked \
+             --add bracket okiro_bracket okiro \
+             --set okiro_bracket background.color="$SURFACE0" background.corner_radius=5 background.height=26
+fi
+
+if ((${#TODO_IDS[@]} > 0)); then
+  if [[ "$W_OKIRO" == "true" ]]; then
+    add_notch_spacer okiro_todo 6
+  elif [[ "$W_THEME" == "true" ]]; then
+    add_notch_spacer theme_todo 6
+  fi
 fi
 
 add_todo_widget() {
@@ -538,3 +576,4 @@ sketchybar --update
 
 # spacesd owns the space items: full repaint after every bar (re)load.
 "$SPACESD" -m repaint >/dev/null 2>&1 &
+if [[ "$W_OKIRO" == "true" && -x "$OKIRO_BIN" ]]; then "$OKIRO_BIN" --bar-sync >/dev/null 2>&1 & fi

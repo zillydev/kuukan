@@ -530,7 +530,7 @@ static void test_config(void) {
   assert(strcmp(cfg.papps[0].app, "Slack") == 0 && strcmp(cfg.papps[0].item, "app.Slack") == 0);
   assert(strcmp(cfg.ccm_path, "/Users/test/.config/claude-code-manager/session-status.json") == 0);
   assert(strcmp(cfg.colors.sel_bg, COL_SEL_BG) == 0);
-  assert(cfg.bar_height == 39 && cfg.w_battery && cfg.w_volume && cfg.w_cpu_ram && cfg.w_theme && cfg.w_media);
+  assert(cfg.bar_height == 39 && cfg.w_battery && cfg.w_volume && cfg.w_cpu_ram && cfg.w_theme && cfg.w_okiro && cfg.w_media);
   assert(cfg.ntodos == 2 && strcmp(cfg.todos[0], "todo.personal") == 0 && strcmp(cfg.todos[1], "todo.work") == 0);
 
   char tmpl[] = "/tmp/spacesd_test_cfg_XXXXXX";
@@ -539,7 +539,7 @@ static void test_config(void) {
   FILE* f = fdopen(fd, "w");
   assert(f != NULL);
   fprintf(f, "{\"bar\":{\"height\":44,\"colors\":{\"mauve\":\"0xff112233\",\"text\":\"0xff445566\"}},"
-             "\"widgets\":{\"battery\":{\"enabled\":false},\"media\":{\"enabled\":false},"
+             "\"widgets\":{\"battery\":{\"enabled\":false},\"okiro\":{\"enabled\":false},\"media\":{\"enabled\":false},"
              "\"todos\":[{\"id\":\"todo.inbox\",\"file\":\"~/inbox.md\"}]},"
              "\"pinned_apps\":["
              "{\"id\":\"Mail\",\"app\":\"Apple Mail\",\"bar\":true},"
@@ -548,7 +548,7 @@ static void test_config(void) {
              "\"session_status_file\":\"~/custom/status.json\"}");
   fclose(f);
   assert(config_apply_file(&cfg, tmpl, "/Users/test"));
-  assert(cfg.bar_height == 44 && !cfg.w_battery && cfg.w_volume && !cfg.w_media);
+  assert(cfg.bar_height == 44 && !cfg.w_battery && cfg.w_volume && cfg.w_theme && !cfg.w_okiro && !cfg.w_media);
   assert(cfg.ntodos == 1 && strcmp(cfg.todos[0], "todo.inbox") == 0);
   assert(cfg.npapps == 1);
   assert(strcmp(cfg.papps[0].app, "Apple Mail") == 0 && strcmp(cfg.papps[0].item, "app.Mail") == 0);
@@ -596,7 +596,7 @@ static void test_config(void) {
   assert(config_apply_file(&from_file, "../config.default.json", "/Users/test"));
   assert(from_file.bar_height == def.bar_height);
   assert(from_file.w_battery == def.w_battery && from_file.w_volume == def.w_volume);
-  assert(from_file.w_cpu_ram == def.w_cpu_ram && from_file.w_theme == def.w_theme && from_file.w_media == def.w_media);
+  assert(from_file.w_cpu_ram == def.w_cpu_ram && from_file.w_theme == def.w_theme && from_file.w_okiro == def.w_okiro && from_file.w_media == def.w_media);
   assert(from_file.ntodos == def.ntodos);
   for (int i = 0; i < def.ntodos; i++)
     assert(strcmp(from_file.todos[i], def.todos[i]) == 0);
