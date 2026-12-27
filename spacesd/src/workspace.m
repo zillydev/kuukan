@@ -210,13 +210,17 @@ bool workspace_display_bounds(uint32_t display_id, double* x, double* y, double*
   return true;
 }
 
+static void ensure_accessory_policy(void) {
+  static bool policy_set = false;
+  if (!policy_set) {
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    policy_set = true;
+  }
+}
+
 void* workspace_backdrop_create(uint32_t display_id, uint32_t* out_wid) {
   @autoreleasepool {
-    static bool policy_set = false;
-    if (!policy_set) {
-      [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-      policy_set = true;
-    }
+    ensure_accessory_policy();
     NSRect frame = screen_frame_for_display(display_id);
     TheaterBackdropPanel* panel = [[TheaterBackdropPanel alloc]
         initWithContentRect:frame
@@ -257,6 +261,116 @@ void workspace_backdrop_destroy(void* panel_ptr) {
   if (!panel_ptr) return;
   @autoreleasepool {
     TheaterBackdropPanel* panel = (__bridge_transfer TheaterBackdropPanel*)panel_ptr;
+    [panel orderOut:nil];
+    [panel close];
+  }
+}
+
+#define PIN_BORDER_WIDTH 3.0
+#define PIN_BORDER_RADIUS 13.5
+
+static NSColor* color_from_argb_hex(const char* hex) {
+  unsigned long v = 0xffcba6f7UL;
+  if (hex && strncmp(hex, "0x", 2) == 0 && strlen(hex) == 10)
+    v = strtoul(hex + 2, NULL, 16);
+  CGFloat a = ((v >> 24) & 0xff) / 255.0;
+  CGFloat r = ((v >> 16) & 0xff) / 255.0;
+  CGFloat g = ((v >> 8) & 0xff) / 255.0;
+  CGFloat b = (v & 0xff) / 255.0;
+  return [NSColor colorWithSRGBRed:r green:g blue:b alpha:a];
+}
+
+static NSRect pin_border_ns_frame(double x, double y, double w, double h) {
+  CGRect main_cg = CGDisplayBounds(CGMainDisplayID());
+  CGFloat ns_y = main_cg.size.height - (y + h);
+  return NSInsetRect(NSMakeRect(x, ns_y, w, h), -PIN_BORDER_WIDTH, -PIN_BORDER_WIDTH);
+}
+
+@interface PinBorderView : NSView
+@property (nonatomic, strong) NSColor* borderColor;
+@end
+
+@implementation PinBorderView
+- (BOOL)isOpaque { return NO; }
+- (void)drawRect:(NSRect)dirtyRect {
+  (void)dirtyRect;
+  [[NSColor clearColor] setFill];
+  NSRectFill(self.bounds);
+  NSRect ring = NSInsetRect(self.bounds, PIN_BORDER_WIDTH / 2.0, PIN_BORDER_WIDTH / 2.0);
+  CGFloat rad = MIN(PIN_BORDER_RADIUS, MIN(ring.size.width, ring.size.height) / 2.0);
+  NSBezierPath* path = [NSBezierPath bezierPathWithRoundedRect:ring xRadius:rad yRadius:rad];
+  path.lineWidth = PIN_BORDER_WIDTH;
+  [self.borderColor setStroke];
+  [path stroke];
+}
+@end
+
+@interface PinBorderPanel : NSPanel
+@property (nonatomic, strong) PinBorderView* borderView;
+@end
+
+@implementation PinBorderPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
+void* workspace_pin_border_create(double x, double y, double w, double h, const char* argb_hex) {
+  @autoreleasepool {
+    ensure_accessory_policy();
+    NSRect frame = pin_border_ns_frame(x, y, w, h);
+    PinBorderPanel* panel = [[PinBorderPanel alloc]
+        initWithContentRect:frame
+                  styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
+    if (!panel) return NULL;
+    // Level 3 sits above normal windows while staying below SketchyBar (topmost=window) and menus.
+    panel.level = NSFloatingWindowLevel;
+    panel.backgroundColor = [NSColor clearColor];
+    panel.opaque = NO;
+    panel.hasShadow = NO;
+    panel.ignoresMouseEvents = YES;
+    panel.hidesOnDeactivate = NO;
+    panel.releasedWhenClosed = NO;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces
+                             | NSWindowCollectionBehaviorIgnoresCycle
+                             | NSWindowCollectionBehaviorTransient;
+    PinBorderView* view = [[PinBorderView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+    view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    view.borderColor = color_from_argb_hex(argb_hex);
+    panel.contentView = view;
+    panel.borderView = view;
+    [panel setFrame:frame display:YES];
+    [panel orderFrontRegardless];
+    return (__bridge_retained void*)panel;
+  }
+}
+
+void workspace_pin_border_update(void* panel_ptr, double x, double y, double w, double h,
+                                 bool visible, const char* argb_hex) {
+  if (!panel_ptr) return;
+  @autoreleasepool {
+    PinBorderPanel* panel = (__bridge PinBorderPanel*)panel_ptr;
+    if (!visible) {
+      if (panel.isVisible) [panel orderOut:nil];
+      return;
+    }
+    NSRect want = pin_border_ns_frame(x, y, w, h);
+    if (!NSEqualRects(panel.frame, want))
+      [panel setFrame:want display:YES];
+    NSColor* col = color_from_argb_hex(argb_hex);
+    if (![panel.borderView.borderColor isEqual:col]) {
+      panel.borderView.borderColor = col;
+      [panel.borderView setNeedsDisplay:YES];
+    }
+    if (!panel.isVisible) [panel orderFrontRegardless];
+  }
+}
+
+void workspace_pin_border_destroy(void* panel_ptr) {
+  if (!panel_ptr) return;
+  @autoreleasepool {
+    PinBorderPanel* panel = (__bridge_transfer PinBorderPanel*)panel_ptr;
     [panel orderOut:nil];
     [panel close];
   }

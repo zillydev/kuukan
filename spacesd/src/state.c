@@ -6,6 +6,7 @@
 #include "papp.h"
 #include <ColorSync/ColorSync.h>
 #include <errno.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +42,10 @@ struct theater_entry g_theater[MAX_SPACES];
 int g_ntheater = 0;
 uint64_t g_theater_gen = 0;
 
+struct pin_entry g_pinned[MAX_PINNED];
+int g_npinned = 0;
+static uint64_t g_pin_timer_gen = 0;
+
 uint64_t g_gen = 0;
 uint64_t g_app_gen = 0;
 
@@ -75,7 +80,8 @@ int sp_by_uuid(const char* uuid) {
 
 int win_on_sid(uint64_t sid) {
   int n = 0;
-  for (int w = 0; w < g_nwin; w++) if (g_win[w].sid == sid) n++;
+  for (int w = 0; w < g_nwin; w++)
+    if (g_win[w].sid == sid && !g_win[w].sticky) n++;
   return n;
 }
 
@@ -206,6 +212,7 @@ void rebuild_windows(void) {
               w->wid = wid;
               w->sid = sid;
               w->pid = pid;
+              w->sticky = (SLSWindowIteratorGetTags(it) & SLS_WINDOW_TAG_STICKY) != 0;
               w->app[0] = '\0';
               char* name = workspace_copy_app_name(pid);
               if (name) {
@@ -530,4 +537,104 @@ void theater_sync_spaces(void) {
     workspace_backdrop_resize(g_theater[i].panel, g_sp[si].display_id);
     i++;
   }
+}
+
+#define PIN_TRACK_MS 16
+
+static bool pin_rect_same(struct rect a, struct rect b) {
+  return fabs(a.x - b.x) < 0.5 && fabs(a.y - b.y) < 0.5
+      && fabs(a.w - b.w) < 0.5 && fabs(a.h - b.h) < 0.5;
+}
+
+static void pin_track_tick(uint64_t gen) {
+  if (gen != g_pin_timer_gen || g_npinned == 0) return;
+  pin_borders_sync();
+  if (g_npinned == 0) return;
+  spacesd_after_ms(PIN_TRACK_MS, ^{ pin_track_tick(gen); });
+}
+
+void pin_border_add(uint32_t wid) {
+  if (wid == 0) return;
+  bool was_empty = (g_npinned == 0);
+  struct pin_entry* e = pin_add(g_pinned, &g_npinned, MAX_PINNED, wid);
+  if (!e) return;
+  CGRect f = CGRectZero;
+  bool on = false;
+  const char* col = g_cfg.colors.sel_bg[0] ? g_cfg.colors.sel_bg : COL_SEL_BG;
+  if (sls_window_live_state(wid, &f, &on)) {
+    e->frame = (struct rect){f.origin.x, f.origin.y, f.size.width, f.size.height};
+    e->visible = on;
+    snprintf(e->color, sizeof(e->color), "%s", col);
+    if (!e->panel) {
+      e->panel = workspace_pin_border_create(e->frame.x, e->frame.y, e->frame.w, e->frame.h, col);
+      if (!on) workspace_pin_border_update(e->panel, e->frame.x, e->frame.y, e->frame.w, e->frame.h, false, col);
+    } else {
+      workspace_pin_border_update(e->panel, e->frame.x, e->frame.y, e->frame.w, e->frame.h, on, col);
+    }
+  }
+  if (was_empty && g_npinned > 0) {
+    uint64_t gen = ++g_pin_timer_gen;
+    spacesd_after_ms(PIN_TRACK_MS, ^{ pin_track_tick(gen); });
+  }
+}
+
+void pin_border_remove(uint32_t wid) {
+  struct pin_entry ent;
+  if (!pin_remove(g_pinned, &g_npinned, wid, &ent)) return;
+  workspace_pin_border_destroy(ent.panel);
+  if (g_npinned == 0) g_pin_timer_gen++;
+}
+
+void pin_borders_sync(void) {
+  const char* col = g_cfg.colors.sel_bg[0] ? g_cfg.colors.sel_bg : COL_SEL_BG;
+  int i = 0;
+  while (i < g_npinned) {
+    CGRect f = CGRectZero;
+    bool on = false;
+    if (!sls_window_live_state(g_pinned[i].wid, &f, &on)) {
+      logln("pin: pruning closed window %u", g_pinned[i].wid);
+      workspace_pin_border_destroy(g_pinned[i].panel);
+      for (int k = i; k + 1 < g_npinned; k++) g_pinned[k] = g_pinned[k + 1];
+      g_npinned--;
+      continue;
+    }
+    struct rect cur = {f.origin.x, f.origin.y, f.size.width, f.size.height};
+    if (!g_pinned[i].panel) {
+      g_pinned[i].frame = cur;
+      g_pinned[i].visible = on;
+      snprintf(g_pinned[i].color, sizeof(g_pinned[i].color), "%s", col);
+      g_pinned[i].panel = workspace_pin_border_create(cur.x, cur.y, cur.w, cur.h, col);
+      if (!on) workspace_pin_border_update(g_pinned[i].panel, cur.x, cur.y, cur.w, cur.h, false, col);
+    } else if (!pin_rect_same(g_pinned[i].frame, cur) || g_pinned[i].visible != on
+               || strcmp(g_pinned[i].color, col) != 0) {
+      g_pinned[i].frame = cur;
+      g_pinned[i].visible = on;
+      snprintf(g_pinned[i].color, sizeof(g_pinned[i].color), "%s", col);
+      workspace_pin_border_update(g_pinned[i].panel, cur.x, cur.y, cur.w, cur.h, on, col);
+    }
+    i++;
+  }
+  if (g_npinned == 0) g_pin_timer_gen++;
+}
+
+// Drop borders for windows unpinned outside spacesd (e.g. direct yabai CLI).
+void pin_borders_reconcile(void) {
+  int i = 0;
+  while (i < g_npinned) {
+    bool seen = false, sticky = false;
+    for (int w = 0; w < g_nwin; w++) {
+      if (g_win[w].wid != g_pinned[i].wid) continue;
+      seen = true;
+      if (g_win[w].sticky) sticky = true;
+    }
+    if (seen && !sticky) {
+      logln("pin: pruning unpinned window %u", g_pinned[i].wid);
+      workspace_pin_border_destroy(g_pinned[i].panel);
+      for (int k = i; k + 1 < g_npinned; k++) g_pinned[k] = g_pinned[k + 1];
+      g_npinned--;
+      continue;
+    }
+    i++;
+  }
+  if (g_npinned == 0) g_pin_timer_gen++;
 }

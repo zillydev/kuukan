@@ -290,6 +290,8 @@ bool yabai_parse_window_detail(const char* js, size_t len, struct yabai_win_info
       // "none" for a window in no layout tree (yabai window.c:594).
       if (tok_eq(js, &tok[key], "split-child") && tok[val].type == JSMN_STRING)
         out->is_tiled = !tok_eq(js, &tok[val], "none");
+      if (tok_eq(js, &tok[key], "sub-layer") && tok[val].type == JSMN_STRING)
+        out->is_above = tok_eq(js, &tok[val], "above");
       if (tok[val].type != JSMN_PRIMITIVE) continue;
       if (tok_eq(js, &tok[key], "id"))
         id_val = strtol(js + tok[val].start, NULL, 10);
@@ -303,6 +305,8 @@ bool yabai_parse_window_detail(const char* js, size_t len, struct yabai_win_info
         out->is_floating = tok_prim_eq(js, &tok[val], "true");
       else if (tok_eq(js, &tok[key], "is-native-fullscreen"))
         out->is_native_fullscreen = tok_prim_eq(js, &tok[val], "true");
+      else if (tok_eq(js, &tok[key], "is-sticky"))
+        out->is_sticky = tok_prim_eq(js, &tok[val], "true");
     }
   }
   free(tok);

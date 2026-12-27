@@ -41,4 +41,10 @@ void* workspace_backdrop_create(uint32_t display_id, uint32_t* out_wid);
 void workspace_backdrop_resize(void* panel_ptr, uint32_t display_id);
 void workspace_backdrop_destroy(void* panel_ptr);
 
+// Click-through floating border ring that follows a pinned window across Spaces.
+void* workspace_pin_border_create(double x, double y, double w, double h, const char* argb_hex);
+void workspace_pin_border_update(void* panel_ptr, double x, double y, double w, double h,
+                                 bool visible, const char* argb_hex);
+void workspace_pin_border_destroy(void* panel_ptr);
+
 

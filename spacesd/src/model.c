@@ -358,6 +358,31 @@ bool theater_remove(struct theater_entry* tbl, int* n, const char* uuid, struct 
   return true;
 }
 
+int pin_find(const struct pin_entry* tbl, int n, uint32_t wid) {
+  for (int i = 0; i < n; i++)
+    if (tbl[i].wid == wid) return i;
+  return -1;
+}
+
+struct pin_entry* pin_add(struct pin_entry* tbl, int* n, int cap, uint32_t wid) {
+  int idx = pin_find(tbl, *n, wid);
+  if (idx >= 0) return &tbl[idx];
+  if (*n >= cap) return NULL;
+  struct pin_entry* e = &tbl[(*n)++];
+  memset(e, 0, sizeof(*e));
+  e->wid = wid;
+  return e;
+}
+
+bool pin_remove(struct pin_entry* tbl, int* n, uint32_t wid, struct pin_entry* out) {
+  int idx = pin_find(tbl, *n, wid);
+  if (idx < 0) return false;
+  if (out) *out = tbl[idx];
+  for (int i = idx; i + 1 < *n; i++) tbl[i] = tbl[i + 1];
+  (*n)--;
+  return true;
+}
+
 enum theater_bar_mode theater_bar_plan(const struct sp* sp, int nsp, int ndisplays,
                                        const struct theater_entry* tbl, int ntbl,
                                        char* normal_csv, size_t csv_cap) {

@@ -39,6 +39,7 @@ shift + alt - 0 : ~/.config/kuukan/spacesd/bin/spacesd -m send w10
 # ===== Windows & spaces =====
 alt - f : ~/.config/kuukan/spacesd/bin/spacesd -m maximize
 shift + alt - f : ~/.config/kuukan/spacesd/bin/spacesd -m theater
+shift + alt - p : ~/.config/kuukan/spacesd/bin/spacesd -m pin
 shift + alt - g : ~/.config/kuukan/spacesd/bin/spacesd -m send 1 || ~/.config/kuukan/spacesd/bin/spacesd -m focus 1
 shift + alt - h : ~/.config/kuukan/spacesd/bin/spacesd -m move left
 shift + alt - l : ~/.config/kuukan/spacesd/bin/spacesd -m move right

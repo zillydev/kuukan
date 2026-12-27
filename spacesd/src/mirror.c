@@ -125,6 +125,7 @@ void snapshot_mirror_windows(void) {
   int npairs = load_pairs(pairs), n = 0;
   rebuild_windows();
   for (int w = 0; w < g_nwin && n < MAX_WINDOWS; w++) {
+    if (g_win[w].sticky) continue;
     int si = sp_by_sid(g_win[w].sid);
     if (si < 0 || g_sp[si].display != 2 || g_sp[si].fullscreen) continue;
     // Only the record says whose mirror this is: by position, a user's space here would pass for another one's.
@@ -490,7 +491,7 @@ static void mirror_connect_step(void) {
     rebuild_windows();
     if (pi >= 0) {
       for (int w = 0; w < g_nwin; w++)
-        if (g_win[w].sid == sid) move_window(g_win[w].wid, pi);
+        if (g_win[w].sid == sid && !g_win[w].sticky) move_window(g_win[w].wid, pi);
     }
     mi = spare_space(sid, err, sizeof(err));
     if (mi >= 0) logln("mirror connect: cleaning leftover mirror mc%d", g_sp[mi].mc);
@@ -586,7 +587,7 @@ void mirror_disconnect(void) {
       uint64_t msid = g_sp[mi].sid;
       int moved = 0;
       for (int w = 0; w < g_nwin; w++) {
-        if (g_win[w].sid == msid) {
+        if (g_win[w].sid == msid && !g_win[w].sticky) {
           move_window(g_win[w].wid, pi);
           moved++;
         }

@@ -33,7 +33,16 @@ static void app_claim(pid_t pid, uint32_t wid) {
 }
 
 static bool app_settled(uint32_t wid) {
-  return sls_window_is_front(wid) && sls_frontmost_window() == wid;
+  if (!sls_window_is_front(wid)) return false;
+  uint32_t skip[32];
+  int nskip = 0;
+  for (int w = 0; w < g_nwin && nskip < 32; w++) {
+    if (!g_win[w].sticky || g_win[w].wid == wid) continue;
+    bool dup = false;
+    for (int k = 0; k < nskip; k++) if (skip[k] == g_win[w].wid) { dup = true; break; }
+    if (!dup) skip[nskip++] = g_win[w].wid;
+  }
+  return sls_frontmost_window(skip, nskip) == wid;
 }
 
 // Hold focus across macOS's post-switch re-home; newer presses cancel via g_app_gen.
@@ -271,7 +280,7 @@ static void cmd_destroy(char* reply, size_t rsz) {
     rebuild_windows();
     int moved = 0;
     for (int w = 0; w < g_nwin; w++) {
-      if (g_win[w].sid != s_sid) continue;
+      if (g_win[w].sid != s_sid || g_win[w].sticky) continue;
       struct rect before;
       bool has_before = window_live_rect(g_win[w].wid, &before);
       move_window(g_win[w].wid, dest);
@@ -460,6 +469,50 @@ static void theater_settle_pass(const char* uuid, uint32_t wid, uint64_t gen, in
   });
 }
 
+static void cmd_pin(char* reply, size_t rsz) {
+  struct yabai_win_info wi;
+  if (!query_window_by_id(0, &wi)) {
+    // yabai drops its focused-window cache after a Space switch while a sticky window stays focused.
+    uint32_t ax_wid = sls_ax_focused_window(workspace_frontmost_pid());
+    if (!ax_wid || !query_window_by_id(ax_wid, &wi)) {
+      snprintf(reply, rsz, yabai_silent() ? "err: yabai is not answering" : "err: no focused window");
+      return;
+    }
+  }
+  if (wi.is_native_fullscreen) {
+    snprintf(reply, rsz, "err: window is in native fullscreen");
+    return;
+  }
+  char err[128] = "";
+  if (wi.is_sticky || wi.is_above) {
+    if (wi.is_above && !yabai_cmdf(err, sizeof(err), "window %u --sub-layer auto", wi.wid)) {
+      snprintf(reply, rsz, "err: unpin: %s", err);
+      return;
+    }
+    if (wi.is_sticky && !yabai_cmdf(err, sizeof(err), "window %u --toggle sticky", wi.wid)) {
+      snprintf(reply, rsz, "err: unpin: %s", err);
+      return;
+    }
+    pin_border_remove(wi.wid);
+    logln("pin: off wid=%u", wi.wid);
+    snprintf(reply, rsz, "ok: window %u unpinned", wi.wid);
+    return;
+  }
+  if (!yabai_cmdf(err, sizeof(err), "window %u --sub-layer above", wi.wid)) {
+    snprintf(reply, rsz, "err: pin: %s", err);
+    return;
+  }
+  if (!yabai_cmdf(err, sizeof(err), "window %u --toggle sticky", wi.wid)) {
+    char rb[128] = "";
+    yabai_cmdf(rb, sizeof(rb), "window %u --sub-layer auto", wi.wid);
+    snprintf(reply, rsz, "err: pin: %s", err);
+    return;
+  }
+  pin_border_add(wi.wid);
+  logln("pin: on wid=%u", wi.wid);
+  snprintf(reply, rsz, "ok: window %u pinned", wi.wid);
+}
+
 static void cmd_theater(char* reply, size_t rsz) {
   rebuild_spaces();
   uint64_t active = SLSGetActiveSpace(g_cid);
@@ -533,8 +586,8 @@ static void cmd_status(char* reply, size_t rsz) {
   reply[0] = '\0';
   size_t off = 0;
   buf_appendf(reply, rsz, &off,
-              "displays=%d spaces=%d windows=%d ccm=%d theater=%d gen=%llu shadow=%d ax=%d\n",
-              g_ndisplays, g_nsp, g_nwin, g_nccm, g_ntheater,
+              "displays=%d spaces=%d windows=%d ccm=%d theater=%d pinned=%d gen=%llu shadow=%d ax=%d\n",
+              g_ndisplays, g_nsp, g_nwin, g_nccm, g_ntheater, g_npinned,
               (unsigned long long)g_gen, g_shadow, sls_ax_trusted() ? 1 : 0);
   for (int i = 0; i < g_nsp && off + 160 < rsz; i++) {
     struct sp* s = &g_sp[i];
@@ -574,11 +627,14 @@ void handle_command(int argc, char** argv, char* reply, size_t rsz) {
     cmd_rename(argv[1], reply, rsz);
   else if (strcmp(argv[0], "maximize") == 0)
     cmd_maximize(reply, rsz);
+  else if (strcmp(argv[0], "pin") == 0)
+    cmd_pin(reply, rsz);
   else if (strcmp(argv[0], "theater") == 0)
     cmd_theater(reply, rsz);
   else if (strcmp(argv[0], "repaint") == 0) {
     config_reload();
     full_resync("repaint");
+    pin_borders_sync();
     papp_poll();
     snprintf(reply, rsz, "ok");
   } else if (strcmp(argv[0], "status") == 0)

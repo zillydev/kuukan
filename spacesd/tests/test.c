@@ -142,14 +142,18 @@ static void test_yabai_json(void) {
 
   const char* tiled_win = "{\"id\":99,\"space\":4,\"display\":2,\"pid\":123,"
                           "\"frame\":{\"x\":1520.5,\"y\":40.0,\"w\":800.0,\"h\":600.0},"
-                          "\"split-child\":\"second_child\",\"is-floating\":false,\"is-native-fullscreen\":true}";
+                          "\"split-child\":\"second_child\",\"sub-layer\":\"above\","
+                          "\"is-floating\":false,\"is-native-fullscreen\":true,\"is-sticky\":true}";
   assert(yabai_parse_window_detail(tiled_win, strlen(tiled_win), &wi) && wi.is_tiled);
-  const char* loose_win = "{\"id\":7,\"split-child\":\"none\",\"is-floating\":false}";
+  assert(wi.is_above && wi.is_sticky);
+  const char* loose_win = "{\"id\":7,\"split-child\":\"none\",\"sub-layer\":\"normal\","
+                          "\"is-floating\":false,\"is-sticky\":false}";
   assert(yabai_parse_window_detail(loose_win, strlen(loose_win), &wi) && !wi.is_tiled);
+  assert(!wi.is_above && !wi.is_sticky);
   assert(yabai_parse_window_detail(tiled_win, strlen(tiled_win), &wi));
   assert(wi.wid == 99 && wi.space == 4 && wi.display == 2 && wi.pid == 123);
   assert(wi.has_frame && wi.x == 1520.5 && wi.w == 800.0 && !wi.is_floating && wi.is_native_fullscreen);
-  assert(yabai_parse_window_detail("{\"id\":7,\"space\":2}", 18, &wi) && !wi.has_frame);
+  assert(yabai_parse_window_detail("{\"id\":7,\"space\":2}", 18, &wi) && !wi.has_frame && !wi.is_above && !wi.is_sticky);
 
   size_t big_cap = 16384;
   char* big = malloc(big_cap);
@@ -248,6 +252,17 @@ static void test_model(void) {
   assert(find_new_space_in(sp, 3, &seen) == 2);
   assert(find_new_space_in(sp, 2, &seen) == -1);
   assert(find_new_space_in(sp, 4, &seen) == -1); // two new ones: unclear which
+
+  struct pin_entry pins[2];
+  int npins = 0;
+  assert(pin_find(pins, npins, 10) == -1);
+  assert(pin_add(pins, &npins, 2, 10) == &pins[0] && npins == 1);
+  assert(pin_add(pins, &npins, 2, 10) == &pins[0] && npins == 1);
+  assert(pin_add(pins, &npins, 2, 20) == &pins[1] && npins == 2);
+  assert(pin_add(pins, &npins, 2, 30) == NULL && npins == 2);
+  struct pin_entry pin_removed;
+  assert(pin_remove(pins, &npins, 10, &pin_removed) && pin_removed.wid == 10 && npins == 1);
+  assert(pin_find(pins, npins, 20) == 0 && !pin_remove(pins, &npins, 10, NULL));
   sp[3].fullscreen = true;
   assert(find_new_space_in(sp, 4, &seen) == 2);
   sp[3].fullscreen = false;

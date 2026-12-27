@@ -35,6 +35,9 @@ extern struct theater_entry g_theater[MAX_SPACES];
 extern int g_ntheater;
 extern uint64_t g_theater_gen;
 
+extern struct pin_entry g_pinned[MAX_PINNED];
+extern int g_npinned;
+
 extern uint64_t g_gen;
 extern uint64_t g_app_gen;
 
@@ -85,3 +88,7 @@ bool app_is_running(const char* app);
 const char* badge_for_app(const char* app);
 void refresh_badges(void);
 void theater_sync_spaces(void);
+void pin_border_add(uint32_t wid);
+void pin_border_remove(uint32_t wid);
+void pin_borders_sync(void);
+void pin_borders_reconcile(void);

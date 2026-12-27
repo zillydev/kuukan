@@ -35,8 +35,12 @@ void sls_init(void);
 
 // Front-process handoff (stable SkyLight symbol). Returns success.
 bool sls_window_set_front(uint32_t wid);
-// Top-most normal on-screen window id (0 if none).
-uint32_t sls_frontmost_window(void);
+// Top-most normal on-screen window id (0 if none), skipping any wid in skip.
+uint32_t sls_frontmost_window(const uint32_t* skip, int nskip);
+// Focused window id of pid via Accessibility (0 if unavailable).
+uint32_t sls_ax_focused_window(pid_t pid);
+// Live CG bounds and on-screen visibility for wid via CGWindowList; false if wid no longer exists.
+bool sls_window_live_state(uint32_t wid, CGRect* frame, bool* onscreen);
 // True when wid's process is the window server's front process (PSN compare).
 bool sls_window_is_front(uint32_t wid);
 // Deliver real keyboard focus by posting synthetic window-key events.
@@ -74,6 +78,9 @@ int sls_dock_badges(struct dock_badge* out, int max);
 // callback fires on the run loop of the registering thread (main).
 typedef void (*sls_space_cb)(void);
 void sls_register_space_notifications(sls_space_cb cb);
+
+// Sticky window tag bit (yabai src/osax/payload.m do_window_sticky: 0x800).
+#define SLS_WINDOW_TAG_STICKY (1ULL << 11)
 
 // Window filter copied verbatim from sketchybar app_windows.c
 // iterator_window_suitable — the battle-tested tag constants.

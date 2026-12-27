@@ -42,10 +42,8 @@ bool sls_window_is_front(uint32_t wid) {
          && wpsn.lowLongOfPSN == fpsn.lowLongOfPSN;
 }
 
-// Top-most normal (layer 0) on-screen window id, or 0. Used to tell whether
-// the target is actually the visually front window — the pid/active-app check
-// is unreliable for PWAs whose window is owned by a helper process.
-uint32_t sls_frontmost_window(void) {
+// Top-most normal (layer 0) on-screen window id, or 0, skipping any wid in skip.
+uint32_t sls_frontmost_window(const uint32_t* skip, int nskip) {
   CFArrayRef wl = CGWindowListCopyWindowInfo(
       kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
       kCGNullWindowID);
@@ -58,11 +56,43 @@ uint32_t sls_frontmost_window(void) {
     if (lv) CFNumberGetValue(lv, kCFNumberIntType, &layer);
     if (layer != 0) continue; // skip menubar/bar/overlays
     CFNumberRef n = CFDictionaryGetValue(w, kCGWindowNumber);
-    if (n) CFNumberGetValue(n, kCFNumberSInt32Type, &top);
+    uint32_t wid = 0;
+    if (!n || !CFNumberGetValue(n, kCFNumberSInt32Type, &wid) || wid == 0) continue;
+    bool ignored = false;
+    for (int k = 0; k < nskip; k++) {
+      if (skip[k] == wid) { ignored = true; break; }
+    }
+    if (ignored) continue;
+    top = wid;
     break;
   }
   CFRelease(wl);
   return top;
+}
+
+bool sls_window_live_state(uint32_t wid, CGRect* frame, bool* onscreen) {
+  if (wid == 0) return false;
+  CFArrayRef wl = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, wid);
+  if (!wl) return false;
+  bool found = false;
+  if (CFArrayGetCount(wl) > 0) {
+    CFDictionaryRef d = CFArrayGetValueAtIndex(wl, 0);
+    CGRect r = CGRectZero;
+    CFDictionaryRef bd = CFDictionaryGetValue(d, kCGWindowBounds);
+    if (bd && CGRectMakeWithDictionaryRepresentation(bd, &r) && r.size.width >= 1.0 && r.size.height >= 1.0) {
+      if (frame) *frame = r;
+      bool on = false;
+      CFBooleanRef on_ref = CFDictionaryGetValue(d, kCGWindowIsOnscreen);
+      if (on_ref && on_ref == kCFBooleanTrue) on = true;
+      CFNumberRef av = CFDictionaryGetValue(d, kCGWindowAlpha);
+      double alpha = 1.0;
+      if (av) CFNumberGetValue(av, kCFNumberDoubleType, &alpha);
+      if (onscreen) *onscreen = on && alpha > 0.0;
+      found = true;
+    }
+  }
+  CFRelease(wl);
+  return found;
 }
 
 int g_cid = 0;
@@ -176,6 +206,21 @@ static bool ax_place(pid_t pid, uint32_t wid, CGPoint origin, const CGSize* sz) 
   CFRelease(w);
   CFRelease(app);
   return ok;
+}
+
+uint32_t sls_ax_focused_window(pid_t pid) {
+  if (pid <= 0 || !AXIsProcessTrusted()) return 0;
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  if (!app) return 0;
+  AXUIElementSetMessagingTimeout(app, AX_TIMEOUT_S);
+  AXUIElementRef win = NULL;
+  uint32_t wid = 0;
+  if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, (CFTypeRef*)&win) == kAXErrorSuccess && win) {
+    _AXUIElementGetWindow(win, &wid);
+    CFRelease(win);
+  }
+  CFRelease(app);
+  return wid;
 }
 
 bool sls_window_ax_set_frame(pid_t pid, uint32_t wid, CGRect frame) {

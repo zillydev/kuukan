@@ -63,6 +63,7 @@
     "send_space_mod": "shift + alt",
     "maximize": "alt - f",
     "theater": "shift + alt - f",
+    "pin": "shift + alt - p",
     "move_space_left": "shift + alt - h",
     "move_space_right": "shift + alt - l",
     "create_space": "alt - n",

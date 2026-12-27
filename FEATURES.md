@@ -22,6 +22,7 @@ A macOS desktop environment built around SketchyBar (Catppuccin Mocha), yabai, s
 - **Window layout** — configurable layout (default floating) with gaps and a bar-sized top inset, pinned apps on space 1, alt-drag to move or resize, alt+f maximizes the focused window. Reach: alt+f, alt+drag. Proof: scripts/proofs/window-keys.sh
 - **Auto-focus remaining window** — closing or minimizing the active app's last window on the current Space (while the app keeps running, e.g. with another window on another Space) focuses the topmost remaining visible window on that Space without switching Spaces. Reach: `cmd+w` or `cmd+m` on a multi-app Space. Proof: scripts/proofs/window-autofocus.sh, scripts/proofs/restore-minimized.sh
 - **Theater mode** — per-Space, per-display toggle that maximizes and centers the focused window below SketchyBar over a solid-black click-absorbing backdrop behind all windows, hiding every bar widget except spaces, the bar pinned apps, and the clock until toggled off. Reach: shift+alt+f (`hotkeys.theater`). Proof: scripts/proofs/theater-mode.sh → 2026-12-13-theater-mode-design
+- **Pin window on top** — toggles the focused window to float above normal windows with an accent border ring (`bar.colors.mauve`) and follow you across every Space (`sub-layer=above` + `sticky`), unpinning it onto whichever Space you are on when pressed again. Reach: shift+alt+p (`hotkeys.pin`). Proof: scripts/proofs/window-pin.sh
 
 ## Status
 

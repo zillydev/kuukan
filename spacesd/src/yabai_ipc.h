@@ -33,6 +33,8 @@ struct yabai_win_info {
   bool is_floating;
   bool is_tiled; // not the opposite of is_floating: a window on a float-layout space is neither
   bool is_native_fullscreen;
+  bool is_sticky;
+  bool is_above; // true when "sub-layer" is "above"
 };
 
 // Pure JSON parsers for yabai query replies (jsmn-backed).

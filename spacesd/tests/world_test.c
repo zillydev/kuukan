@@ -29,7 +29,8 @@ int g_cid = 1;
 struct vspace { uint64_t sid; char uuid[40]; int display; int type; bool visible; };
 static struct vspace v_sp[MAX_SPACES];
 static int v_nsp, v_ndisp;
-static struct { uint32_t wid; uint64_t sid; } v_win[32];
+struct vwin { uint32_t wid; uint64_t sid; bool sticky; bool above; bool fullscreen; bool offscreen; };
+static struct vwin v_win[32];
 static int v_nwin;
 static uint64_t v_next_sid, v_active;
 static int v_dock_crashes, v_destroys;
@@ -113,7 +114,9 @@ static void v_move(int from, int to) {
   v_sp[to] = s;
   v_nsp++;
 }
-static void add_win(uint32_t wid, const char* on) { v_win[v_nwin].wid = wid; v_win[v_nwin++].sid = sid_of(on); }
+static void add_win(uint32_t wid, const char* on) {
+  v_win[v_nwin++] = (struct vwin){.wid = wid, .sid = sid_of(on)};
+}
 static const char* space_of(uint32_t wid) {
   for (int i = 0; i < v_nwin; i++) if (v_win[i].wid == wid) return v_sp[v_at(v_win[i].sid)].uuid;
   return "";
@@ -210,17 +213,23 @@ int SLSSpaceGetType(int cid, uint64_t sid) {
 }
 
 static uint32_t v_iter[32];
+static uint64_t v_iter_tags[32];
 static int v_niter, v_iter_at;
 CFArrayRef SLSCopyWindowsWithOptionsAndTags(int cid, uint32_t owner, CFArrayRef spaces, uint32_t options, uint64_t* set, uint64_t* clear) {
   (void)cid; (void)owner; (void)options; (void)set; (void)clear;
   uint64_t sid = 0;
   CFNumberGetValue(CFArrayGetValueAtIndex(spaces, 0), kCFNumberSInt64Type, &sid);
   if (sid == v_fault.sid && wrong(F_NO_WINDOWS)) return NULL;
+  int si = v_at(sid);
   CFMutableArrayRef out = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
   v_niter = 0;
   for (int i = 0; i < v_nwin; i++) {
-    if (v_win[i].sid != sid) continue;
-    v_iter[v_niter++] = v_win[i].wid;
+    int wi_sp = v_at(v_win[i].sid);
+    bool on = v_win[i].sid == sid || (v_win[i].sticky && si >= 0 && wi_sp >= 0 && v_sp[si].display == v_sp[wi_sp].display);
+    if (!on) continue;
+    v_iter[v_niter] = v_win[i].wid;
+    v_iter_tags[v_niter] = 1ULL | (v_win[i].sticky ? SLS_WINDOW_TAG_STICKY : 0);
+    v_niter++;
     CFArrayAppendValue(out, CFSTR("window"));
   }
   return out;
@@ -230,12 +239,14 @@ CFTypeRef SLSWindowQueryResultCopyWindows(CFTypeRef q) { v_iter_at = -1; return 
 bool SLSWindowIteratorAdvance(CFTypeRef it) { (void)it; return ++v_iter_at < v_niter; }
 uint32_t SLSWindowIteratorGetParentID(CFTypeRef it) { (void)it; return 0; }
 uint32_t SLSWindowIteratorGetWindowID(CFTypeRef it) { (void)it; return v_iter[v_iter_at]; }
-uint64_t SLSWindowIteratorGetTags(CFTypeRef it) { (void)it; return 1; }
+uint64_t SLSWindowIteratorGetTags(CFTypeRef it) { (void)it; return v_iter_tags[v_iter_at]; }
 uint64_t SLSWindowIteratorGetAttributes(CFTypeRef it) { (void)it; return 2; }
 CGError SLSGetWindowOwner(int cid, uint32_t wid, int* out) { (void)cid; *out = (int)wid; return 0; }
 CGError SLSConnectionGetPID(int cid, pid_t* pid) { *pid = 100000 + cid; return 0; }
 static CGRect v_frame; // every window's
 static uint32_t v_focused;
+static uint32_t v_ax_focused;
+static bool v_yabai_no_focused;
 static int v_frames_set, v_ax_fails;
 static bool v_fixed_size;
 CGError SLSGetWindowBounds(int cid, uint32_t wid, CGRect* f) { (void)cid; (void)wid; *f = v_frame; return 0; }
@@ -268,7 +279,17 @@ bool yabai_sa_window_order(uint32_t wid, int32_t o, uint32_t r) { (void)wid; (vo
 bool yabai_silent(void) { return v_silent; }
 int yabai_display_count(void) { return v_silent ? -1 : v_ndisp; }
 bool yabai_query(char* out, size_t n, int argc, const char** argv) {
-  if (!v_silent && v_focused && argc >= 3 && strcmp(argv[1], "--windows") == 0) { out[0] = '\0'; return true; }
+  if (!v_silent && argc >= 3 && strcmp(argv[1], "--windows") == 0) {
+    if (argc >= 4) {
+      uint32_t want = (uint32_t)strtoul(argv[3], NULL, 10);
+      for (int i = 0; i < v_nwin; i++) {
+        if (v_win[i].wid == want) { snprintf(out, n, "%u", want); return true; }
+      }
+      return false;
+    }
+    if (v_focused && !v_yabai_no_focused) { snprintf(out, n, "%u", v_focused); return true; }
+    return false;
+  }
   if (v_silent || argc < 4 || strcmp(argv[1], "--spaces") != 0) return false;
   int i = atoi(argv[3]) - 1;
   if (i < 0 || i >= v_nsp) return false;
@@ -292,10 +313,18 @@ bool yabai_parse_window(const char* js, size_t len, uint32_t* wid, int* space, p
   return false;
 }
 bool yabai_parse_window_detail(const char* js, size_t len, struct yabai_win_info* o) {
-  (void)js; (void)len;
-  *o = (struct yabai_win_info){.wid = v_focused, .pid = 100, .is_floating = true, .has_frame = true};
-  for (int i = 0; i < v_nwin; i++) if (v_win[i].wid == v_focused) o->space = v_at(v_win[i].sid) + 1;
-  return true;
+  (void)len;
+  uint32_t wid = js && *js ? (uint32_t)strtoul(js, NULL, 10) : v_focused;
+  *o = (struct yabai_win_info){.wid = wid, .pid = 100, .is_floating = true, .has_frame = true};
+  for (int i = 0; i < v_nwin; i++) {
+    if (v_win[i].wid != wid) continue;
+    o->space = v_at(v_win[i].sid) + 1;
+    o->is_sticky = v_win[i].sticky;
+    o->is_above = v_win[i].above;
+    o->is_native_fullscreen = v_win[i].fullscreen;
+    break;
+  }
+  return wid != 0;
 }
 
 static const char* v_enter_fullscreen;
@@ -308,9 +337,19 @@ static void new_space_listed(void) {
 }
 static void yabai_run(const char* cmd) {
   int a, b;
-  char uuid[40];
+  char uuid[40], arg[32];
   if (sscanf(cmd, "window %d --space %d", &a, &b) == 2) {
     if (b >= 1 && b <= v_nsp) move_win((uint32_t)a, v_sp[b - 1].sid);
+    return;
+  }
+  if (sscanf(cmd, "window %d --sub-layer %31s", &a, arg) == 2) {
+    for (int w = 0; w < v_nwin; w++)
+      if (v_win[w].wid == (uint32_t)a) v_win[w].above = strcmp(arg, "above") == 0;
+    return;
+  }
+  if (sscanf(cmd, "window %d --toggle %31s", &a, arg) == 2 && strcmp(arg, "sticky") == 0) {
+    for (int w = 0; w < v_nwin; w++)
+      if (v_win[w].wid == (uint32_t)a) v_win[w].sticky = !v_win[w].sticky;
     return;
   }
   if (strncmp(cmd, "space --create", 14) == 0) {
@@ -401,7 +440,17 @@ int sls_dock_badges(struct dock_badge* o, int max) { (void)o; (void)max; return 
 bool sls_ax_trusted(void) { return true; }
 bool sls_ax_prompt(void) { return true; }
 bool sls_window_set_front(uint32_t w) { (void)w; return true; }
-uint32_t sls_frontmost_window(void) { return 0; }
+uint32_t sls_frontmost_window(const uint32_t* skip, int nskip) { (void)skip; (void)nskip; return 0; }
+uint32_t sls_ax_focused_window(pid_t pid) { (void)pid; return v_ax_focused; }
+bool sls_window_live_state(uint32_t wid, CGRect* frame, bool* onscreen) {
+  for (int i = 0; i < v_nwin; i++) {
+    if (v_win[i].wid != wid) continue;
+    if (frame) *frame = v_frame;
+    if (onscreen) *onscreen = !v_win[i].offscreen;
+    return true;
+  }
+  return false;
+}
 bool sls_window_is_front(uint32_t w) { (void)w; return true; }
 void sls_window_make_key(uint32_t w) { (void)w; }
 bool sls_window_ax_focus(pid_t p, uint32_t w) { (void)p; (void)w; return true; }
@@ -417,11 +466,29 @@ bool sls_window_ax_set_origin(pid_t p, uint32_t w, CGPoint o) { (void)p; (void)w
 char* workspace_copy_app_name(pid_t p) { (void)p; return NULL; }
 bool workspace_activate_app(const char* n) { (void)n; return true; }
 pid_t workspace_pid_for_app(const char* n) { (void)n; return 0; }
+pid_t workspace_frontmost_pid(void) { return v_ax_focused ? 100 : 0; }
 bool workspace_activate_pid(pid_t p) { (void)p; return true; }
 bool workspace_display_bounds(uint32_t d, double* x, double* y, double* w, double* h) { (void)d; *x = *y = 0; *w = 1500; *h = 900; return true; }
 void* workspace_backdrop_create(uint32_t d, uint32_t* w) { (void)d; *w = 0; return NULL; }
 void workspace_backdrop_resize(void* p, uint32_t d) { (void)p; (void)d; }
 void workspace_backdrop_destroy(void* p) { (void)p; }
+static int v_pin_borders_live, v_pin_border_updates;
+static bool v_pin_border_visible;
+static CGRect v_pin_border_rect;
+void* workspace_pin_border_create(double x, double y, double w, double h, const char* c) {
+  (void)c;
+  v_pin_borders_live++;
+  v_pin_border_visible = true;
+  v_pin_border_rect = CGRectMake(x, y, w, h);
+  return (void*)(uintptr_t)v_pin_borders_live;
+}
+void workspace_pin_border_update(void* p, double x, double y, double w, double h, bool vis, const char* c) {
+  (void)p; (void)c;
+  v_pin_border_updates++;
+  v_pin_border_visible = vis;
+  v_pin_border_rect = CGRectMake(x, y, w, h);
+}
+void workspace_pin_border_destroy(void* p) { if (p) v_pin_borders_live--; }
 
 // ---- Tests ----
 static char dir[] = "/tmp/spacesd_world_XXXXXX";
@@ -458,12 +525,15 @@ static const char* run(int argc, const char* a, const char* b) {
 static void world(void) {
   for (int i = 0; i < v_ntimers; i++) Block_release(v_timers[i].block);
   v_ntimers = v_nsp = v_nwin = g_nnames = v_dock_crashes = v_destroys = 0;
+  g_npinned = v_pin_borders_live = v_pin_border_updates = 0;
+  v_pin_border_visible = false;
   v_now = v_seq = v_next_sid = v_untyped_sid = 0;
   v_fault.kind = F_NONE;
   v_reads_left = v_mistype_new = -1;
   v_create_lag = 0;
   memset(v_may_mirror, 0, sizeof(v_may_mirror));
-  v_stuck_wid = v_focused = 0;
+  v_stuck_wid = v_focused = v_ax_focused = 0;
+  v_yabai_no_focused = false;
   v_frame = CGRectMake(0, 40, 500, 400);
   v_frames_set = v_ax_fails = 0;
   v_fixed_size = false;
@@ -1779,6 +1849,87 @@ static void test_latency(void) {
          (unsigned long long)c2, (unsigned long long)d2);
 }
 
+static void test_pin(void) {
+  world();
+  // No focused window -> refused.
+  expect("pin without focus", run(1, "pin", NULL), "err: no focused window");
+
+  // Pin and unpin a normal window: creates, tracks, hides when off-screen, and destroys its border.
+  v_focused = 1;
+  expect("pin on", run(1, "pin", NULL), "ok: window 1 pinned");
+  assert(v_win[0].above && v_win[0].sticky && g_npinned == 1 && v_pin_borders_live == 1 && v_pin_border_visible);
+  v_frame = CGRectMake(120, 90, 640, 480);
+  run_ms(32);
+  assert(v_pin_border_updates > 0 && v_pin_border_rect.origin.x == 120 && v_pin_border_rect.size.width == 640);
+  v_win[0].offscreen = true;
+  run_ms(32);
+  assert(!v_pin_border_visible && v_pin_borders_live == 1);
+  v_win[0].offscreen = false;
+  run_ms(32);
+  assert(v_pin_border_visible);
+  expect("pin off", run(1, "pin", NULL), "ok: window 1 unpinned");
+  assert(!v_win[0].above && !v_win[0].sticky && g_npinned == 0 && v_pin_borders_live == 0);
+
+  // Closing a pinned window prunes its border automatically on the next tracking tick.
+  expect("pin on for close", run(1, "pin", NULL), "ok: window 1 pinned");
+  assert(g_npinned == 1 && v_pin_borders_live == 1);
+  struct vwin saved_w0 = v_win[0];
+  v_win[0] = v_win[--v_nwin];
+  run_ms(32);
+  assert(g_npinned == 0 && v_pin_borders_live == 0);
+  v_win[v_nwin++] = v_win[0];
+  v_win[0] = saved_w0;
+  v_win[0].above = v_win[0].sticky = false;
+
+  // External unpin (outside spacesd) prunes the border on reconcile.
+  expect("pin on for reconcile", run(1, "pin", NULL), "ok: window 1 pinned");
+  assert(g_npinned == 1 && v_pin_borders_live == 1);
+  v_win[0].sticky = false;
+  rebuild_windows();
+  pin_borders_reconcile();
+  assert(g_npinned == 0 && v_pin_borders_live == 0);
+  v_win[0].above = false;
+
+  // AX fallback unpins a sticky window even when yabai drops its focused-window cache after a Space switch.
+  expect("pin on again", run(1, "pin", NULL), "ok: window 1 pinned");
+  v_yabai_no_focused = true;
+  v_ax_focused = 1;
+  expect("pin off via AX fallback", run(1, "pin", NULL), "ok: window 1 unpinned");
+  assert(!v_win[0].above && !v_win[0].sticky);
+  v_yabai_no_focused = false;
+  v_ax_focused = 0;
+
+  // Native fullscreen is refused.
+  v_win[0].fullscreen = true;
+  expect("pin fullscreen refused", run(1, "pin", NULL), "err: window is in native fullscreen");
+  assert(!v_win[0].above && !v_win[0].sticky);
+  v_win[0].fullscreen = false;
+
+  // Failure on sticky rolls back sub-layer so a half-pinned window is never left behind.
+  snprintf(v_hang_on, sizeof(v_hang_on), "--toggle sticky");
+  expect("pin rollback", run(1, "pin", NULL), "err: pin: yabai is not answering");
+  v_silent = false;
+  v_hang_on[0] = '\0';
+  v_late[0] = '\0';
+  // Partial state (above only) is cleared cleanly on the next press.
+  v_win[0].above = true;
+  v_win[0].sticky = false;
+  expect("pin clears partial above", run(1, "pin", NULL), "ok: window 1 unpinned");
+  assert(!v_win[0].above && !v_win[0].sticky);
+
+  // A sticky window on display 2 must not count as space-owned in win_on_sid, spare_space, or mirror disconnect.
+  v_focused = 2; // window 2 sits on mirror b (display 2)
+  expect("pin d2 window", run(1, "pin", NULL), "ok: window 2 pinned");
+  rebuild_windows();
+  assert(win_on_sid(sid_of("a")) == 0 && win_on_sid(sid_of("b")) == 0 && win_on_sid(sid_of("c")) == 0);
+  char why[128] = "";
+  assert(spare_space(sid_of("c"), why, sizeof(why)) >= 0);
+  expect("unpin d2 window", run(1, "pin", NULL), "ok: window 2 unpinned");
+  assert(g_npinned == 0 && v_pin_borders_live == 0);
+
+  printf("ok    world: pin toggles above+sticky, border lifecycle, AX fallback, rollback, and sticky space-emptiness guards\n");
+}
+
 int main(void) {
   assert(mkdtemp(dir));
   snprintf(g_pairs_path, sizeof(g_pairs_path), "%s/mirrors", dir);
@@ -1799,6 +1950,7 @@ int main(void) {
   test_spare();
   test_frames();
   test_names();
+  test_pin();
   test_latency();
   unlink(g_pairs_path);
   unlink(g_names_path);

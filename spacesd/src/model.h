@@ -11,6 +11,7 @@
 #define MAX_WINDOWS 512
 #define MAX_NAMES 64
 #define MAX_CCM 256
+#define MAX_PINNED 16
 
 struct sp {
   uint64_t sid;
@@ -39,6 +40,7 @@ struct win {
   uint32_t wid;
   uint64_t sid;
   pid_t pid;
+  bool sticky;
   char app[48];
 };
 
@@ -72,6 +74,14 @@ struct theater_entry {
   bool was_tiled;
   struct rect saved_frame;
   uint64_t settle_gen;
+  void* panel; // opaque NSPanel* (NULL in unit/replay tests)
+};
+
+struct pin_entry {
+  uint32_t wid;
+  struct rect frame;
+  bool visible;
+  char color[16];
   void* panel; // opaque NSPanel* (NULL in unit/replay tests)
 };
 
@@ -146,6 +156,9 @@ struct rect theater_center_rect(struct rect disp, int bar_height, double win_w, 
 int theater_find(const struct theater_entry* tbl, int n, const char* uuid);
 struct theater_entry* theater_add(struct theater_entry* tbl, int* n, int cap, const char* uuid);
 bool theater_remove(struct theater_entry* tbl, int* n, const char* uuid, struct theater_entry* out);
+int pin_find(const struct pin_entry* tbl, int n, uint32_t wid);
+struct pin_entry* pin_add(struct pin_entry* tbl, int* n, int cap, uint32_t wid);
+bool pin_remove(struct pin_entry* tbl, int* n, uint32_t wid, struct pin_entry* out);
 enum theater_bar_mode theater_bar_plan(const struct sp* sp, int nsp, int ndisplays,
                                        const struct theater_entry* tbl, int ntbl,
                                        char* normal_csv, size_t csv_cap);
