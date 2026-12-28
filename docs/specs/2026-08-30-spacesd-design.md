@@ -70,7 +70,7 @@ In-memory, rebuilt from SLS at startup, on wake, and on any topology event; betw
 
 spacesd owns properties of the existing items `space.2`…`space.22` and configured `app.<id>` items; sketchybarrc creates them. For each existing space with `mc_index > PINNED`, display number `N` counts display 1's spaces past the pinned one, fullscreen ones left out (mirrors borrow their primary's `N` and name; a fullscreen space shows `󰊓` instead of both):
 
-- label: `"N"`, or `"N name"`; append ` 󰍡` when the app badge is `•`, or ` (X)` for a numeric badge; append status glyphs in priority order for each active category present on the space (or its mirror): ` 󰀨` (`waiting > 0`), ` 󰚩` (`unread > 0`), ` 󰑐` (`running > 0` when paired with `waiting` or `unread`), ` 󰒓` (`background > 0`).
+- label: `"N"`, or `"N name"`; append ` 󰍡` when the app badge is `•`, or ` (X)` for a numeric badge; append status glyphs in priority order for each active category present on the space (or its mirror): ` 󰀨` (`waiting > 0`), ` 󰚩` (`unread > 0`), ` 󰒓` (`background > 0`). (`running` is indicated by colour only.)
 - colors (`colors.h`): winning status colour by priority `waiting` (`yellow` `0xfff9e2af`) > `unread` (`blue` `0xff89b4fa`) > `running` (`green` `0xffa6e3a1`) > `background` (`teal` `0xff94e2d5`). Visible ⇒ bg winning status colour (else `mauve` `0xffcba6f7`), fg `base` (`0xff1e1e2e`); unselected ⇒ bg `surface0` (`0xff313244`), fg winning status colour (else `text` `0xffcdd6f4`). Pinned-app Dock badges use `peach` (`0xfffab387`). `background.drawing=on` always.
 - Non-existent spaces' items are left untouched (they are `drawing`-hidden placeholders).
 

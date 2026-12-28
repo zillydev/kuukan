@@ -233,7 +233,6 @@ void render(bool full) {
     }
     if (wa > 0) buf_appendf(label, sizeof(label), &off, " \xf3\xb0\x80\xa8");
     if (un > 0) buf_appendf(label, sizeof(label), &off, " \xf3\xb0\x9a\xa9");
-    if (ru > 0 && (wa > 0 || un > 0)) buf_appendf(label, sizeof(label), &off, " \xf3\xb0\x91\x90");
     if (bg_cnt > 0) buf_appendf(label, sizeof(label), &off, " \xf3\xb0\x92\x93");
 
     const char *bg, *fg;

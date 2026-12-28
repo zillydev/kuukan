@@ -79,10 +79,10 @@ scripts/ui until 'sketchybar --query space.5 | jq -e ".geometry.background.color
   || { echo "space.5 background mismatch: $(scripts/ui bar --query space.5)"; exit 1; }
 echo "ok space.5 unselected background (teal + cog)"
 
-# space.6 has waiting + unread + running + background -> yellow fg + all 4 glyphs stacked.
-scripts/ui until 'sketchybar --query space.6 | jq -e ".icon.color == \"0xfff9e2af\" and (.icon.value | contains(\"󰀨 󰚩 󰑐 󰒓\"))"' >/dev/null \
+# space.6 has waiting + unread + running + background -> yellow fg + alert, robot, and cog glyphs (no reload glyph).
+scripts/ui until 'sketchybar --query space.6 | jq -e ".icon.color == \"0xfff9e2af\" and (.icon.value | contains(\"󰀨 󰚩 󰒓\")) and (.icon.value | contains(\"󰑐\") | not)"' >/dev/null \
   || { echo "space.6 stacked mismatch: $(scripts/ui bar --query space.6)"; exit 1; }
-echo "ok space.6 multi-state stacked (yellow + alert/robot/running/cog)"
+echo "ok space.6 multi-state stacked (yellow + alert/robot/cog, no reload glyph)"
 
 scripts/ui snap --bar session-badges-bar
 

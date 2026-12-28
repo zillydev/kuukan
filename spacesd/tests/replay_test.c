@@ -529,7 +529,7 @@ static void test_render_diff_and_bar_recovery(const char* pairs_file) {
   assert(bar_flushed_contains("background.color=" COL_UNREAD));
   assert(!bar_flushed_contains("space.3")); // untouched general space omitted from diff
 
-  // Multi-state space (waiting + unread + running + background) uses waiting color and stacks all 4 glyphs.
+  // Multi-state space (waiting + unread + running + background) uses waiting color and stacks alert, robot, and cog glyphs (no running glyph).
   bar_record_clear();
   world_add_win(9002, g_sp[g2].sid);
   g_ccm[1] = (struct ccm_session){.wid = 9002, .waiting = 1};
@@ -539,7 +539,8 @@ static void test_render_diff_and_bar_recovery(const char* pairs_file) {
   g_nccm = 5;
   render(false);
   assert(v_nbar_flushed == 1);
-  assert(bar_flushed_contains("space.3 icon=2 \xf3\xb0\x80\xa8 \xf3\xb0\x9a\xa9 \xf3\xb0\x91\x90 \xf3\xb0\x92\x93"));
+  assert(bar_flushed_contains("space.3 icon=2 \xf3\xb0\x80\xa8 \xf3\xb0\x9a\xa9 \xf3\xb0\x92\x93"));
+  assert(!bar_flushed_contains("\xf3\xb0\x91\x90"));
   assert(bar_flushed_contains("icon.color=" COL_WAITING));
 
   // Running + background on space 3 uses running green color with only the background cog glyph.
