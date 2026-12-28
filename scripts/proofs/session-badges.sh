@@ -86,6 +86,23 @@ echo "ok space.6 multi-state stacked (yellow + alert/robot/cog, no reload glyph)
 
 scripts/ui snap --bar session-badges-bar
 
+# Running + unread on the same space uses green (running color priority) while keeping the unread robot glyph.
+scripts/ui run "cat >~/.config/claude-code-manager/session-status.json.tmp <<'EOF'
+{
+  \"version\": 1,
+  \"updated\": 1800000001.0,
+  \"sessions\": {
+    \"s-unread\": {\"state\": \"unread\", \"awaiting_input\": true, \"window\": ${WIDS[1]}},
+    \"s-run\": {\"state\": \"running\", \"awaiting_input\": false, \"window\": ${WIDS[1]}}
+  }
+}
+EOF
+mv ~/.config/claude-code-manager/session-status.json.tmp ~/.config/claude-code-manager/session-status.json"
+scripts/ui until 'sketchybar --query space.3 | jq -e ".geometry.background.color == \"0xff313244\" and .icon.color == \"0xffa6e3a1\" and (.icon.value | contains(\"󰚩\")) and (.icon.value | contains(\"󰑐\") | not)"' >/dev/null \
+  || { echo "space.3 running+unread mismatch: $(scripts/ui bar --query space.3)"; exit 1; }
+echo "ok space.3 running + unread (green + robot)"
+scripts/ui snap --bar session-badges-running-unread-bar
+
 # Rapid burst of atomic renames ending in all-idle must clear every badge (never leave unread/background stuck).
 scripts/ui run "for i in 1 2 3 4 5 6 7 8 9 10; do
   printf '{\"version\":1,\"updated\":18000000%02d.0,\"sessions\":{\"s-unread\":{\"state\":\"unread\",\"window\":%s}}}' \"\$i\" \"${WIDS[1]}\" >~/.config/claude-code-manager/session-status.json.tmp

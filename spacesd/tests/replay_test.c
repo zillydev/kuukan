@@ -543,6 +543,16 @@ static void test_render_diff_and_bar_recovery(const char* pairs_file) {
   assert(!bar_flushed_contains("\xf3\xb0\x91\x90"));
   assert(bar_flushed_contains("icon.color=" COL_WAITING));
 
+  // Running + unread on space 3 uses running green color while keeping the unread robot glyph.
+  bar_record_clear();
+  g_ccm[1] = (struct ccm_session){.wid = 9002, .unread = 1};
+  g_ccm[2] = (struct ccm_session){.wid = 9002, .running = 1};
+  g_nccm = 3;
+  render(false);
+  assert(v_nbar_flushed == 1);
+  assert(bar_flushed_contains("space.3 icon=2 \xf3\xb0\x9a\xa9"));
+  assert(bar_flushed_contains("icon.color=" COL_RUNNING));
+
   // Running + background on space 3 uses running green color with only the background cog glyph.
   bar_record_clear();
   g_ccm[1] = (struct ccm_session){.wid = 9002, .running = 1};

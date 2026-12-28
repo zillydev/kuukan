@@ -46,13 +46,13 @@ static inline struct color_palette color_palette_default(void) {
 }
 
 // Selected spaces fill with the winning status colour (text stays dark base for contrast);
-// unselected spaces tint text on surface0. Priority: waiting > unread > running > background.
+// unselected spaces tint text on surface0. Priority: waiting > running > unread > background.
 static inline void space_colors_pal(const struct color_palette* pal,
                                     bool visible, int wa, int un, int ru, int bg_cnt,
                                     const char** bg, const char** fg) {
   const char* accent = wa > 0 ? pal->waiting
-                     : un > 0 ? pal->unread
                      : ru > 0 ? pal->running
+                     : un > 0 ? pal->unread
                      : bg_cnt > 0 ? pal->background
                      : NULL;
   if (visible) {
@@ -67,8 +67,8 @@ static inline void space_colors_pal(const struct color_palette* pal,
 static inline void space_colors(bool visible, int wa, int un, int ru, int bg_cnt,
                                 const char** bg, const char** fg) {
   const char* accent = wa > 0 ? COL_WAITING
-                     : un > 0 ? COL_UNREAD
                      : ru > 0 ? COL_RUNNING
+                     : un > 0 ? COL_UNREAD
                      : bg_cnt > 0 ? COL_BACKGROUND
                      : NULL;
   if (visible) {
