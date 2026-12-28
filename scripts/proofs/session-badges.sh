@@ -79,28 +79,32 @@ scripts/ui until 'sketchybar --query space.5 | jq -e ".geometry.background.color
   || { echo "space.5 background mismatch: $(scripts/ui bar --query space.5)"; exit 1; }
 echo "ok space.5 unselected background (teal + cog)"
 
-# space.6 has waiting + unread + running + background -> yellow fg + alert, robot, and cog glyphs (no reload glyph).
-scripts/ui until 'sketchybar --query space.6 | jq -e ".icon.color == \"0xfff9e2af\" and (.icon.value | contains(\"󰀨 󰚩 󰒓\")) and (.icon.value | contains(\"󰑐\") | not)"' >/dev/null \
+# space.6 has waiting + unread + running + background -> yellow fg, alert/robot/cog glyphs (no running indicator).
+scripts/ui until 'sketchybar --query space.6 | jq -e ".icon.color == \"0xfff9e2af\" and .geometry.background.border_width == 0 and (.icon.value | contains(\"󰀨 󰚩 󰒓\")) and (.icon.value | contains(\"󰑐\") | not)"' >/dev/null \
   || { echo "space.6 stacked mismatch: $(scripts/ui bar --query space.6)"; exit 1; }
-echo "ok space.6 multi-state stacked (yellow + alert/robot/cog, no reload glyph)"
+echo "ok space.6 multi-state stacked (yellow + alert/robot/cog, no running indicator)"
 
 scripts/ui snap --bar session-badges-bar
 
-# Running + unread on the same space uses green (running color priority) while keeping the unread robot glyph.
+# Running + unread on selected (space.2) and unselected (space.3) spaces shows unread blue + robot only (no running indicator or border).
 scripts/ui run "cat >~/.config/claude-code-manager/session-status.json.tmp <<'EOF'
 {
   \"version\": 1,
   \"updated\": 1800000001.0,
   \"sessions\": {
+    \"s-sel-unread\": {\"state\": \"unread\", \"awaiting_input\": true, \"window\": ${WIDS[0]}},
+    \"s-sel-run\": {\"state\": \"running\", \"awaiting_input\": false, \"window\": ${WIDS[0]}},
     \"s-unread\": {\"state\": \"unread\", \"awaiting_input\": true, \"window\": ${WIDS[1]}},
     \"s-run\": {\"state\": \"running\", \"awaiting_input\": false, \"window\": ${WIDS[1]}}
   }
 }
 EOF
 mv ~/.config/claude-code-manager/session-status.json.tmp ~/.config/claude-code-manager/session-status.json"
-scripts/ui until 'sketchybar --query space.3 | jq -e ".geometry.background.color == \"0xff313244\" and .icon.color == \"0xffa6e3a1\" and (.icon.value | contains(\"󰚩\")) and (.icon.value | contains(\"󰑐\") | not)"' >/dev/null \
+scripts/ui until 'sketchybar --query space.2 | jq -e ".geometry.background.color == \"0xff89b4fa\" and .geometry.background.border_width == 0 and .icon.color == \"0xff1e1e2e\" and (.icon.value | contains(\"󰚩\")) and (.icon.value | contains(\"󰑐\") | not)"' >/dev/null \
+  || { echo "space.2 running+unread mismatch: $(scripts/ui bar --query space.2)"; exit 1; }
+scripts/ui until 'sketchybar --query space.3 | jq -e ".geometry.background.color == \"0xff313244\" and .geometry.background.border_width == 0 and .icon.color == \"0xff89b4fa\" and (.icon.value | contains(\"󰚩\")) and (.icon.value | contains(\"󰑐\") | not)"' >/dev/null \
   || { echo "space.3 running+unread mismatch: $(scripts/ui bar --query space.3)"; exit 1; }
-echo "ok space.3 running + unread (green + robot)"
+echo "ok space.2/space.3 running + unread (blue + robot, running hidden)"
 scripts/ui snap --bar session-badges-running-unread-bar
 
 # Rapid burst of atomic renames ending in all-idle must clear every badge (never leave unread/background stuck).

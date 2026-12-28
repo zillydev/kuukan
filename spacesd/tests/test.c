@@ -528,13 +528,13 @@ static void test_papp_and_colors(void) {
   const char *bg, *fg;
   space_colors(false, 0, 0, 0, 0, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_DEFAULT));
   space_colors(false, 0, 0, 0, 1, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_BACKGROUND));
-  space_colors(false, 0, 1, 0, 1, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_UNREAD));
-  space_colors(false, 0, 1, 2, 1, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_RUNNING));
+  space_colors(false, 0, 0, 2, 1, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_RUNNING));
+  space_colors(false, 0, 1, 2, 1, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_UNREAD));
   space_colors(false, 1, 1, 2, 1, &bg, &fg); assert(!strcmp(bg, COL_REST_BG) && !strcmp(fg, COL_WAITING));
   space_colors(true,  0, 0, 0, 0, &bg, &fg); assert(!strcmp(bg, COL_SEL_BG)     && !strcmp(fg, COL_SEL_FG));
   space_colors(true,  0, 0, 0, 1, &bg, &fg); assert(!strcmp(bg, COL_BACKGROUND) && !strcmp(fg, COL_SEL_FG));
-  space_colors(true,  0, 1, 0, 1, &bg, &fg); assert(!strcmp(bg, COL_UNREAD)     && !strcmp(fg, COL_SEL_FG));
-  space_colors(true,  0, 1, 1, 0, &bg, &fg); assert(!strcmp(bg, COL_RUNNING)    && !strcmp(fg, COL_SEL_FG));
+  space_colors(true,  0, 0, 1, 1, &bg, &fg); assert(!strcmp(bg, COL_RUNNING)    && !strcmp(fg, COL_SEL_FG));
+  space_colors(true,  0, 1, 1, 0, &bg, &fg); assert(!strcmp(bg, COL_UNREAD)     && !strcmp(fg, COL_SEL_FG));
   space_colors(true,  1, 1, 1, 1, &bg, &fg); assert(!strcmp(bg, COL_WAITING)    && !strcmp(fg, COL_SEL_FG));
 }
 
