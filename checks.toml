@@ -109,3 +109,29 @@ id = "bar-no-space-policy"
 pattern = '\byabai\s+-m\s+space\b'
 include = ["sketchybar/**"]
 message = "Space policy lives in spacesd/, not in sketchybarrc or bar plugin scripts."
+
+[[rule]]
+id = "bar-no-osascript"
+pattern = '\bosascript\b'
+include = ["sketchybar/**"]
+message = """
+Do not run osascript from SketchyBar plugins: GUI StandardAdditions calls connect to WindowServer and leak
+~1 Mach port per invocation on macOS 27.2.1. Use a compiled CoreAudio/Foundation helper instead.
+"""
+
+[[rule]]
+id = "bar-no-appkit-helper"
+pattern = '\b(?:import\s+AppKit|NSApplication)\b'
+include = ["sketchybar/plugins/**/*.swift"]
+message = """
+Do not import AppKit or instantiate NSApplication in short-lived SketchyBar helpers: each invocation opens a
+WindowServer connection that leaks ~1 Mach port on macOS 27.2.1. Use Foundation or CoreAudio directly.
+"""
+
+[[rule]]
+id = "bar-no-bluetooth-status-event"
+pattern = 'com\.apple\.bluetooth\.status'
+include = ["sketchybar/**"]
+message = """
+Do not subscribe SketchyBar items to com.apple.bluetooth.status: bluetoothd posts it every 5 seconds continuously.
+"""

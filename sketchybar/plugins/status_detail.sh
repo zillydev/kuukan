@@ -1,24 +1,25 @@
 #!/usr/bin/env sh
 
-read -r VOLUME MUTED <<EOF
-$(osascript -e 'set v to get volume settings' -e '(output volume of v as text) & " " & (output muted of v as text)' 2>/dev/null)
+PLUGIN_DIR="$(dirname "$0")"
+
+{
+  read -r VOLUME MUTED _BT_OUT
+  IFS= read -r DEVICE
+} <<EOF
+$("$PLUGIN_DIR/audio_volume" 2>/dev/null)
 EOF
+VOLUME="${VOLUME:-0}"
 
-DEVICE=$(system_profiler SPAudioDataType 2>/dev/null | awk '
-  /^[[:space:]]+[^:]+:[[:space:]]*$/ { dev = $0; sub(/^[[:space:]]+/, "", dev); sub(/:[[:space:]]*$/, "", dev) }
-  /Default Output Device: Yes/ { print dev; exit }
-')
-
-BT_BATT=$(~/.config/sketchybar/plugins/bt_battery 2>/dev/null | jq -r '.[0].battery // empty')
+BT_BATT=$("$PLUGIN_DIR/bt_battery" 2>/dev/null | jq -r '.[0].battery // empty')
 BATT_STR=""
 if [ -n "$BT_BATT" ]; then
   BATT_STR=" 󰁹${BT_BATT}%"
 fi
 
 if [ "$MUTED" = "true" ]; then
-  VOL_LABEL="Muted ($DEVICE)$BATT_STR"
+  VOL_LABEL="Muted${DEVICE:+ ($DEVICE)}$BATT_STR"
 else
-  VOL_LABEL="${VOLUME}% $DEVICE$BATT_STR"
+  VOL_LABEL="${VOLUME}%${DEVICE:+ $DEVICE}$BATT_STR"
 fi
 
 read -r PERCENTAGE CHARGING REMAINING <<EOF

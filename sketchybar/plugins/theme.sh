@@ -14,8 +14,8 @@ if [ "$BUTTON" = "left" ] && [ -n "$SHORTCUT" ]; then
   sleep 0.2
 fi
 
-# Read effective appearance via the compiled Swift helper (accurate under Auto, needs no TCC grant).
-if [ "$(~/.config/sketchybar/plugins/appearance)" = "Dark" ]; then
+PLUGIN_DIR="$(dirname "$0")"
+if [ "$("$PLUGIN_DIR/appearance")" = "Dark" ]; then
   sketchybar --set "$NAME" icon="󰖔" icon.color="$DARK_COLOR"
 else
   sketchybar --set "$NAME" icon="󰖙" icon.color="$LIGHT_COLOR"

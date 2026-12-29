@@ -168,7 +168,6 @@ fi
 if [[ -n "$STATUS_POPUP_ANCHOR" ]]; then
   status_click="$(close_popups_except "$STATUS_POPUP_ANCHOR") --set $STATUS_POPUP_ANCHOR popup.drawing=toggle; $PLUGIN_DIR/status_detail.sh &"
   status_args=(
-    --add event bluetooth_change "com.apple.bluetooth.status"
     --add item spacer.1 right
     --set spacer.1 width=6 icon.drawing=off label.drawing=off background.drawing=off
   )
@@ -207,7 +206,7 @@ if [[ -n "$STATUS_POPUP_ANCHOR" ]]; then
                    background.drawing=off
                    "click_script=$status_click"
                    "script=$PLUGIN_DIR/volume.sh '$FONT' '$RED' '$BLUE'"
-      --subscribe volume volume_change bluetooth_change
+      --subscribe volume volume_change system_woke
     )
     if [[ "$STATUS_POPUP_ANCHOR" == "volume" ]]; then
       status_args+=(
@@ -351,13 +350,13 @@ notch_button=(
 )
 
 if [[ "$W_THEME" == "true" ]]; then
-  sketchybar --add item theme q \
+  sketchybar --add event theme_change "AppleInterfaceThemeChangedNotification" \
+             --add item theme q \
              --set theme icon="󰖔" \
                          icon.color="$MAUVE" \
                          "${notch_button[@]}" \
-                         update_freq=30 \
                          script="$PLUGIN_DIR/theme.sh '$THEME_SHORTCUT' '$MAUVE' '$YELLOW'" \
-             --subscribe theme mouse.clicked \
+             --subscribe theme mouse.clicked theme_change system_woke \
              --add bracket theme_bracket theme \
              --set theme_bracket background.color="$SURFACE0" background.corner_radius=5 background.height=26
 fi

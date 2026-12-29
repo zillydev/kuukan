@@ -45,9 +45,12 @@ clean:
 
 ## Helpers the bar runs, SpaceLink, and the VM's input tool. Built only when the source is newer, so a binary that
 ## holds a TCC grant (bt_battery: Bluetooth) is not re-signed for nothing.
-build: $(PLUGINS)/appearance $(PLUGINS)/bt_battery $(SPACELINK) build/guestinput build/virtualdisplay
+build: $(PLUGINS)/appearance $(PLUGINS)/audio_volume $(PLUGINS)/bt_battery $(SPACELINK) build/guestinput build/virtualdisplay
 
 $(PLUGINS)/appearance: $(PLUGINS)/appearance.swift
+	swiftc -O $(SWIFT_FLAGS) $< -o $@
+
+$(PLUGINS)/audio_volume: $(PLUGINS)/audio_volume.swift
 	swiftc -O $(SWIFT_FLAGS) $< -o $@
 
 $(PLUGINS)/bt_battery: $(PLUGINS)/bt_battery.swift $(PLUGINS)/bt_battery.plist
@@ -87,6 +90,7 @@ lint:
 	else echo "lint: shellcheck is not installed (brew install shellcheck), so the scripts were only parsed"; fi
 	@$(MAKE) -C spacesd check
 	@swiftc -typecheck $(SWIFT_FLAGS) $(PLUGINS)/appearance.swift
+	@swiftc -typecheck $(SWIFT_FLAGS) $(PLUGINS)/audio_volume.swift
 	@swiftc -typecheck $(SWIFT_FLAGS) $(PLUGINS)/bt_battery.swift
 	@swiftc -typecheck $(SWIFT_FLAGS) tools/guestinput.swift
 	@clang $(OBJC_FLAGS) -fsyntax-only tools/virtualdisplay.m
@@ -99,6 +103,7 @@ test: lint build build/spacelink-test
 	build/spacelink-test
 	scripts/tests/user_config_test.sh
 	scripts/tests/okiro_test.sh
+	scripts/tests/audio_volume_test.sh
 	$(MAKE) -C spacesd test
 	scripts/tests/render_skhdrc_test.sh
 	scripts/live_test.sh

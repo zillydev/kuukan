@@ -129,6 +129,24 @@ class CheckTest(unittest.TestCase):
         self.write("sketchybar/plugins/foo.sh", "# yabai -m space --focus 2\n")
         self.assertEqual(self.run_check().returncode, 0)
 
+        self.use_repo_rule("bar-no-osascript")
+        self.write("sketchybar/plugins/foo.sh", "osascript -e 'get volume settings'\n")
+        self.assertEqual(self.run_check().returncode, 1)
+        self.write("sketchybar/plugins/foo.sh", "# osascript is forbidden\n")
+        self.assertEqual(self.run_check().returncode, 0)
+
+        self.use_repo_rule("bar-no-appkit-helper")
+        self.write("sketchybar/plugins/foo.swift", "import AppKit\n")
+        self.assertEqual(self.run_check().returncode, 1)
+        self.write("sketchybar/plugins/foo.swift", "import Foundation\n")
+        self.assertEqual(self.run_check().returncode, 0)
+
+        self.use_repo_rule("bar-no-bluetooth-status-event")
+        self.write("sketchybar/sketchybarrc", '--add event bt "com.apple.bluetooth.status"\n')
+        self.assertEqual(self.run_check().returncode, 1)
+        self.write("sketchybar/sketchybarrc", "--add event theme_change AppleInterfaceThemeChangedNotification\n")
+        self.assertEqual(self.run_check().returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
