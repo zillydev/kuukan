@@ -26,6 +26,8 @@ void mirrors_forget_named(void);
 void snapshot_mirror_windows(void);
 // For a window the user sends elsewhere: a display change that is still settling must not bring it back.
 void forget_mirror_window(uint32_t wid);
+// For a mirror that is a workspace now, or whose workspace is closed: its windows are not to be put back.
+void forget_windows_of(const char* mirror);
 // After a move that may not have reached both displays: puts the mirrors back in the order of their recorded primaries.
 void mirror_order_unknown(void);
 void mirror_connect_manual(void);

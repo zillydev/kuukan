@@ -1618,13 +1618,16 @@ static void test_window_snapshot(void) {
     run_ms(20000);
     expect("wrong display while deciding", space_of(2), "b");
   }
-  world();
-  for (int w = 0; w < v_nwin; w++) if (v_win[w].wid == 2) v_win[w].sid = sid_of("C");
-  fault(F_NO_LIST, "b", 0, 1);
-  schedule_sync();
-  run_ms(10);
-  unplug();
-  expect("no list after a drag", space_of(2), "C");
+  const enum fault_kind no_display[] = {F_NO_LIST, F_ONE_DISPLAY};
+  for (int k = 0; k < 2; k++) {
+    world();
+    for (int w = 0; w < v_nwin; w++) if (v_win[w].wid == 2) v_win[w].sid = sid_of("C");
+    fault(no_display[k], "b", 0, 1);
+    schedule_sync();
+    run_ms(10);
+    unplug();
+    expect(k ? "one display after a drag" : "no list after a drag", space_of(2), "C");
+  }
 
   // A sweep that finds the list unclear leaves the last good one for alt+N, which does not read it again.
   world();
@@ -1706,6 +1709,33 @@ static void test_failed_scan(void) {
   fault(F_NO_WINDOWS, "b", 0, 1000);
   expect("no scan", (spare_space(sid_of("c"), why, sizeof(why)), why), "kept: the window list is unclear");
   printf("ok    world: a failed window scan keeps the last good snapshot, and an empty one clears it\n");
+}
+
+// alt+w moves window 3 off mirror a, which outlives A if a list lacks display 2 just then. A display change that begins
+// before or after that must not put the window back on it.
+static void test_close_and_reconfigure(void) {
+  for (int before = 0; before < 2; before++) {
+    int after = 0, survived = 0;
+    for (;; after++) {
+      world();
+      add_win(3, "a");
+      settle();
+      if (before) on_display_reconfig(2, 0, NULL);
+      fault(F_ONE_DISPLAY, "a", after, 0);
+      run(1, "destroy", NULL);
+      bool hit = v_fault.until > 0;
+      v_fault.kind = F_NONE;
+      bool closed = v_named("A") < 0;
+      expect("alt+w", space_of(3), closed ? "B" : "a");
+      if (closed && v_named("a") >= 0) survived++;
+      if (!before) on_display_reconfig(2, 0, NULL);
+      run_ms(20000);
+      expect("closed around a display change", space_of(3), closed ? "B" : "a");
+      if (!hit) break;
+    }
+    assert(after > 10 && survived > 0);
+  }
+  printf("ok    world: a display change leaves the windows of a closed workspace where alt+w put them\n");
 }
 
 static int v_gone_by_replug, v_window_lists_by_replug;
@@ -2192,6 +2222,7 @@ static void test_latency(void) {
   // Steady-state create/destroy must not stack redundant sleeps on top of the two-read settle guards.
   world();
   v_ndisp = 1;
+  mirror_init_displays(1);
   while (v_nsp > 4) v_remove(v_nsp - 1);
   v_show(v_active = sid_of("A"));
   rebuild_spaces();
@@ -2317,6 +2348,7 @@ int main(void) {
   test_send();
   test_window_snapshot();
   test_failed_scan();
+  test_close_and_reconfigure();
   test_replug_midway();
   test_named_before_retry();
   test_move();

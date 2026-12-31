@@ -109,8 +109,7 @@ int mirror_on_record(int p) {
   return g_ndisplays < 2 ? -1 : recorded_mirror(g_sp, g_nsp, pairs, load_pairs(pairs), p);
 }
 
-// Its windows stay with a mirror that has become a workspace, so a later pass must not take them to the old one.
-static void forget_windows_of(const char* mirror) {
+void forget_windows_of(const char* mirror) {
   for (int k = 0; k < g_nmwins; k++)
     if (strcmp(g_mwins[k].mirror, mirror) == 0) g_mwins[k--] = g_mwins[--g_nmwins];
 }
@@ -131,7 +130,8 @@ bool mirrors_swapped(void) {
 }
 
 void snapshot_mirror_windows(void) {
-  if (g_ndisplays < 2 || g_reconfig_pending) return;
+  // One list that lacks display 2 is no unplug; skipping on it would leave an old snapshot to put windows back by.
+  if ((g_ndisplays < 2 && g_prev_ndisp < 2) || g_reconfig_pending) return;
   static struct sp before[MAX_SPACES];
   int nbefore = g_nsp, dbefore = g_ndisplays;
   memcpy(before, g_sp, sizeof(before));

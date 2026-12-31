@@ -255,8 +255,9 @@ static void cmd_destroy(char* reply, size_t rsz) {
     return;
   }
 
-  char p_uuid[40];
+  char p_uuid[40], s_uuid[40] = "";
   memcpy(p_uuid, g_sp[p].uuid, 40);
+  if (plan.mirror >= 0) memcpy(s_uuid, g_sp[plan.mirror].uuid, 40);
   uint64_t s_sid = plan.mirror >= 0 ? g_sp[plan.mirror].sid : 0;
   uint64_t t_sid = plan.d1_target >= 0 ? g_sp[plan.d1_target].sid : 0;
   uint64_t mt_sid = plan.mirror_target >= 0 ? g_sp[plan.mirror_target].sid : 0;
@@ -277,6 +278,7 @@ static void cmd_destroy(char* reply, size_t rsz) {
     return;
   }
   names_set(p_uuid, NULL);
+  if (s_sid) forget_windows_of(s_uuid); // the mirror may outlive this command, and a display change would refill it
 
   for (int pass = 0; s_sid && pass < 4; pass++) {
     int si = find_space(s_sid);
