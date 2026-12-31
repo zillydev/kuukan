@@ -160,10 +160,14 @@ struct rect display_usable_rect(struct rect disp, int bar_height);
 struct rect fit_rect(struct rect area, struct rect win);
 // win, fitted under the bar only if it is wholly off the display, as the live frame is until macOS carries a sent window over.
 struct rect rect_onto_display(struct rect disp, int bar_height, struct rect win);
-// A window that resizes by whole text rows (Terminal) stops up to a row short of the height it was given.
-#define MAXIMIZE_ROW_SLACK 64.0
-bool maximize_reached(struct rect want, struct rect got);
-struct rect theater_center_rect(struct rect disp, int bar_height, double win_w, double win_h);
+enum snap_area { SNAP_FULL, SNAP_LEFT, SNAP_RIGHT };
+// The usable area or a half of it; the right half takes the odd point, so the halves always meet.
+struct rect snap_rect(struct rect disp, int bar_height, enum snap_area area);
+// Apps that size by whole text cells round down, up to a cell short, or to the nearest (Terminal), up to half a cell over.
+#define CELL_SLACK 64.0
+bool frame_reached(struct rect want, struct rect got);
+// A window of that size centred in the usable area, from its top left corner if it is larger.
+struct rect center_rect(struct rect disp, int bar_height, double win_w, double win_h);
 int theater_find(const struct theater_entry* tbl, int n, const char* uuid);
 struct theater_entry* theater_add(struct theater_entry* tbl, int* n, int cap, const char* uuid);
 bool theater_remove(struct theater_entry* tbl, int* n, const char* uuid, struct theater_entry* out);

@@ -422,59 +422,97 @@ static bool query_window_by_id(uint32_t wid, struct yabai_win_info* out) {
   return true;
 }
 
-#define MAXIMIZE_WAIT_MS 500
-#define MAXIMIZE_POLL_US 15000
+// The focused window, or false with the reply set.
+static bool focused_window(struct yabai_win_info* wi, char* reply, size_t rsz) {
+  if (query_window_by_id(0, wi)) return true;
+  // yabai drops its focused-window cache after a Space switch while a sticky window stays focused.
+  uint32_t ax_wid = sls_ax_focused_window(workspace_frontmost_pid());
+  if (ax_wid && query_window_by_id(ax_wid, wi)) return true;
+  snprintf(reply, rsz, yabai_silent() ? "err: yabai is not answering" : "err: no focused window");
+  return false;
+}
 
-// The live frame trails the resize, and a window with a maximum height or a fixed shape accepts it but stays short.
+// The focused window if its frame is free to change, and its display's bounds, or false with the reply set.
+static bool placeable_window(struct yabai_win_info* wi, struct rect* disp, char* reply, size_t rsz) {
+  rebuild_spaces();
+  if (!focused_window(wi, reply, rsz)) return false;
+  if (!wi->has_frame) { snprintf(reply, rsz, "err: no focused window"); return false; }
+  if (wi->is_native_fullscreen || wi->is_tiled) {
+    snprintf(reply, rsz, "err: window is %s", wi->is_tiled ? "tiled" : "in native fullscreen");
+    return false;
+  }
+  // For a sticky window yabai may name a hidden space, but one on the right display (seen on macOS 27.0).
+  int si = sp_by_mc(wi->space);
+  if (si < 0 || !workspace_display_bounds(g_sp[si].display_id, &disp->x, &disp->y, &disp->w, &disp->h)) {
+    snprintf(reply, rsz, "err: display bounds unavailable");
+    return false;
+  }
+  // The front app keeps its focused window when the user goes to a space without one.
+  if (!wi->is_sticky && !g_sp[si].visible) { snprintf(reply, rsz, "err: no focused window"); return false; }
+  return true;
+}
+
+static void refuse_frame(const char* cmd, uint32_t wid, struct rect want, char* reply, size_t rsz) {
+  bool trusted = sls_ax_trusted();
+  logln("%s: window %u refused %.0f,%.0f %.0fx%.0f (ax=%d)", cmd, wid, want.x, want.y, want.w, want.h, trusted);
+  snprintf(reply, rsz, trusted ? "err: window %u refused the frame"
+                               : "err: window %u: no Accessibility permission, run spacesd -m axprompt", wid);
+}
+
+#define REACH_WAIT_MS 500
+#define REACH_POLL_US 15000
+
+// The live frame trails the resize, and a window with a size limit or a fixed shape accepts it but keeps its own.
 static bool window_reaches(uint32_t wid, struct rect want) {
   // A clock, not a count of polls: on a busy Mac each sleep can take several times what was asked.
-  uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + MAXIMIZE_WAIT_MS * NSEC_PER_MSEC;
+  uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + REACH_WAIT_MS * NSEC_PER_MSEC;
   struct rect cur;
   while (window_live_rect(wid, &cur)) {
-    if (maximize_reached(want, cur)) return true;
+    if (frame_reached(want, cur)) return true;
     if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= end) break;
-    usleep(MAXIMIZE_POLL_US);
+    usleep(REACH_POLL_US);
   }
   return false;
 }
 
-// Full height under the bar, keeping the window's column. A window that cannot get there stays as it was.
-static void cmd_maximize(char* reply, size_t rsz) {
-  rebuild_spaces();
+// A window that cannot take the area's frame stays as it was.
+static void snap_focused(const char* cmd, enum snap_area area, const char* done, char* reply, size_t rsz) {
   struct yabai_win_info wi;
-  if (!query_window_by_id(0, &wi) || !wi.has_frame) { snprintf(reply, rsz, "err: no focused window"); return; }
-  if (wi.is_native_fullscreen || wi.is_tiled) {
-    snprintf(reply, rsz, "err: window is %s", wi.is_tiled ? "tiled" : "in native fullscreen");
-    return;
-  }
-  int si = sp_by_mc(wi.space);
   struct rect disp = {0};
-  if (si < 0 || !workspace_display_bounds(g_sp[si].display_id, &disp.x, &disp.y, &disp.w, &disp.h)) {
-    snprintf(reply, rsz, "err: display bounds unavailable");
-    return;
-  }
-  struct rect usable = display_usable_rect(disp, g_cfg.bar_height);
-  struct rect was = rect_onto_display(disp, g_cfg.bar_height, (struct rect){wi.x, wi.y, wi.w, wi.h}), want = was;
-  want.y = usable.y;
-  want.h = usable.h;
+  if (!placeable_window(&wi, &disp, reply, rsz)) return;
+  struct rect was = rect_onto_display(disp, g_cfg.bar_height, (struct rect){wi.x, wi.y, wi.w, wi.h});
+  struct rect want = snap_rect(disp, g_cfg.bar_height, area);
   bool ok = sls_window_ax_resize(wi.pid, wi.wid, cg_rect(want));
   if (ok && !window_reaches(wi.wid, want)) {
     window_set_rect(wi.pid, wi.wid, was);
     ok = false;
   }
-  if (!ok) {
-    logln("maximize: window %u refused %.0fx%.0f (ax=%d)", wi.wid, want.w, want.h, sls_ax_trusted());
-    snprintf(reply, rsz, sls_ax_trusted() ? "err: window %u refused the frame"
-                                          : "err: window %u: no Accessibility permission, run spacesd -m axprompt", wi.wid);
-    return;
-  }
-  snprintf(reply, rsz, "ok: window %u maximized", wi.wid);
+  if (ok) snprintf(reply, rsz, "ok: window %u %s", wi.wid, done);
+  else refuse_frame(cmd, wi.wid, want, reply, rsz);
+}
+
+static void cmd_snap(const char* side, char* reply, size_t rsz) {
+  if (side && strcmp(side, "left") == 0) snap_focused("snap left", SNAP_LEFT, "snapped left", reply, rsz);
+  else if (side && strcmp(side, "right") == 0) snap_focused("snap right", SNAP_RIGHT, "snapped right", reply, rsz);
+  else snprintf(reply, rsz, "err: snap left|right");
+}
+
+// Moves only, so a window with a fixed size can be centred too.
+static void cmd_center(char* reply, size_t rsz) {
+  struct yabai_win_info wi;
+  struct rect disp = {0};
+  if (!placeable_window(&wi, &disp, reply, rsz)) return;
+  struct rect want = center_rect(disp, g_cfg.bar_height, wi.w, wi.h);
+  if (sls_window_ax_set_origin(wi.pid, wi.wid, CGPointMake(want.x, want.y)))
+    snprintf(reply, rsz, "ok: window %u centered", wi.wid);
+  else
+    refuse_frame("center", wi.wid, want, reply, rsz);
 }
 
 static void theater_recenter_window(uint32_t wid, struct rect disp) {
   struct yabai_win_info wi;
   if (!query_window_by_id(wid, &wi) || !wi.has_frame) return;
-  struct rect c = theater_center_rect(disp, g_cfg.bar_height, wi.w, wi.h);
+  struct rect c = center_rect(disp, g_cfg.bar_height, wi.w, wi.h);
   if (fabs(wi.x - c.x) >= 1.0 || fabs(wi.y - c.y) >= 1.0)
     sls_window_ax_set_origin(wi.pid, wid, CGPointMake(c.x, c.y));
 }
@@ -501,14 +539,7 @@ static void theater_settle_pass(const char* uuid, uint32_t wid, uint64_t gen, in
 
 static void cmd_pin(char* reply, size_t rsz) {
   struct yabai_win_info wi;
-  if (!query_window_by_id(0, &wi)) {
-    // yabai drops its focused-window cache after a Space switch while a sticky window stays focused.
-    uint32_t ax_wid = sls_ax_focused_window(workspace_frontmost_pid());
-    if (!ax_wid || !query_window_by_id(ax_wid, &wi)) {
-      snprintf(reply, rsz, yabai_silent() ? "err: yabai is not answering" : "err: no focused window");
-      return;
-    }
-  }
+  if (!focused_window(&wi, reply, rsz)) return;
   if (wi.is_native_fullscreen) {
     snprintf(reply, rsz, "err: window is in native fullscreen");
     return;
@@ -656,7 +687,11 @@ void handle_command(int argc, char** argv, char* reply, size_t rsz) {
   else if (strcmp(argv[0], "rename") == 0 && argc >= 2)
     cmd_rename(argv[1], reply, rsz);
   else if (strcmp(argv[0], "maximize") == 0)
-    cmd_maximize(reply, rsz);
+    snap_focused("maximize", SNAP_FULL, "maximized", reply, rsz);
+  else if (strcmp(argv[0], "snap") == 0)
+    cmd_snap(argc >= 2 ? argv[1] : NULL, reply, rsz);
+  else if (strcmp(argv[0], "center") == 0)
+    cmd_center(reply, rsz);
   else if (strcmp(argv[0], "pin") == 0)
     cmd_pin(reply, rsz);
   else if (strcmp(argv[0], "theater") == 0)

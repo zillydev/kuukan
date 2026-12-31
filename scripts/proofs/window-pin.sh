@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# shift+alt+p pins the focused window above all normal windows across every Space (sub-layer=above +
-# sticky), keeps it above even when another window takes focus, and pressing it again on another
-# Space unpins it onto that Space without re-clicking.
+# shift+alt+p pins the focused window above normal windows on every Space, whichever window has the focus. On another
+# Space, without a click, alt+l snaps it and shift+alt+p unpins it there.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
@@ -49,7 +48,11 @@ scripts/ui until 'yabai -m query --windows | jq -e "any(.[]; .app == \"TextEdit\
   || { echo "pinned TextEdit did not follow to space 3: $(win TextEdit)"; exit 1; }
 echo "ok pinned window followed to space 3"
 
-# Unpin immediately on space 3 without clicking (exercises spacesd AX fallback).
+# Snap and unpin immediately on space 3 without clicking (exercises spacesd AX fallback).
+scripts/ui key alt+l
+scripts/ui until 'yabai -m query --windows | jq -e --argjson d "$(yabai -m query --displays --display | jq .frame)" "any(.[]; .app == \"TextEdit\" and .frame.x == \$d.w / 2 and .frame.y == 39 and .frame.w == \$d.w / 2 and .frame.h == \$d.h - 39)"' >/dev/null \
+  || { echo "alt+l on the pinned window failed: $(win TextEdit)"; exit 1; }
+echo "ok alt+l -> pinned window on the right half of space 3"
 scripts/ui key shift+alt+p
 scripts/ui until 'yabai -m query --windows | jq -e "any(.[]; .app == \"TextEdit\" and .\"sub-layer\" == \"normal\" and .\"is-sticky\" == false and .space == 3)"' >/dev/null \
   || { echo "shift+alt+p unpin failed: $(win TextEdit)"; exit 1; }

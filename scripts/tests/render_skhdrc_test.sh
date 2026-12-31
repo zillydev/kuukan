@@ -25,6 +25,23 @@ echo '{"hotkeys": {"restart_yabai": ""}}' >"$T/config.json"
 render
 if grep -q 'yabai --restart-service' "$T/out/skhdrc"; then fail "a hotkey turned off is not bound"; else ok "a hotkey turned off is not bound"; fi
 
+bad_binds=""
+while IFS='|' read -r key cmd; do
+  jq -n --arg key "$key" '{hotkeys: {($key): "ctrl - 9"}}' >"$T/config.json"
+  render && [[ "$(grep -c '^ctrl - 9 :' "$T/out/skhdrc")" == 1 ]] && grep -qE "^ctrl - 9 : .*spacesd -m $cmd\$" "$T/out/skhdrc" || bad_binds+=" $key"
+done <<'BINDS'
+maximize|maximize
+snap_left|snap left
+snap_right|snap right
+center|center
+theater|theater
+pin|pin
+move_space_left|move left
+move_space_right|move right
+destroy_space|destroy
+BINDS
+if [[ -z "$bad_binds" ]]; then ok "each hotkey runs its own command"; else fail "these hotkeys run something else:$bad_binds"; fi
+
 echo '{"hotkeys": {"blacklist": 5, "theater": "alt - 9"}}' >"$T/config.json"
 if render 2>"$T/err" && grep -q '^alt - 9 :' "$T/out/skhdrc" && grep -q 'ignoring hotkeys.blacklist in' "$T/err"; then
   ok "an unusable value is left out and named"

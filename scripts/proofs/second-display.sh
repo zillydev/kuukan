@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# With an ultrawide second display attached, its space mirrors space 2, and shift+alt+1 or shift+alt+g shrinks a window
-# too large for the primary display. Edge, because AppKit apps restore their last frame there, which hides a bad send.
+# An ultrawide second display: its space mirrors space 2, a window sent off it is shrunk to fit, and one on it is snapped
+# to that display. Edge, because AppKit apps restore their last frame after a send, which hides a bad one.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
@@ -58,8 +58,20 @@ to_external 2600 300 800 600
 scripts/ui key shift+alt+1
 scripts/ui until "$EDGE .space == 2)\"" >/dev/null || { echo "shift+alt+1: Edge is $(edge)"; exit 1; }
 scripts/ui key alt+f
-scripts/ui until "$EDGE .space == 2 and .frame.y == \\\$d.y + 39 and .frame.h == \\\$d.h - 39 and .frame.x + .frame.w <= \\\$d.w)\"" >/dev/null || { echo "alt+f after a send: Edge is $(edge)"; exit 1; }
+scripts/ui until "$EDGE .space == 2 and $UNDER_BAR" >/dev/null || { echo "alt+f after a send: Edge is $(edge)"; exit 1; }
 echo "ok alt+f after shift+alt+1 -> maximized on the primary display"
+
+# On the second display, whose origin is not 0,0, the frames are that display's own.
+to_external 200 300 1000 600
+external() {
+  scripts/ui key "$1"
+  scripts/ui until "${EDGE/--display 1/--display 2} .display == 2 and $3)\"" >/dev/null || { echo "$1 on the second display: Edge is $(edge)"; exit 1; }
+  echo "ok $1 on the second display -> $2"
+}
+external alt+c "centered at 1000x600" '.frame.x == \$d.x + 1220 and .frame.y == \$d.y + 440 and .frame.w == 1000 and .frame.h == 600'
+external alt+h "left half" '.frame.x == \$d.x and .frame.y == \$d.y + 39 and .frame.w == 1720 and .frame.h == \$d.h - 39'
+external alt+l "right half" '.frame.x == \$d.x + 1720 and .frame.y == \$d.y + 39 and .frame.w == 1720 and .frame.h == \$d.h - 39'
+external alt+f "maximized" '.frame.x == \$d.x and .frame.y == \$d.y + 39 and .frame.w == \$d.w and .frame.h == \$d.h - 39'
 
 scripts/ui spacesd create wide >/dev/null
 scripts/ui until 'test "$(yabai -m query --spaces | jq "[.[].display] | @csv")" = "\"1,1,1,2,2\""' >/dev/null || { echo "create: spaces are $(scripts/ui yabai query --spaces)"; exit 1; }

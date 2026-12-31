@@ -67,7 +67,9 @@ Unplugging the monitor automatically drains every mirror window back onto its pr
 
 Rather than fighting macOS dialogs and sidebars with a rigid tiling tree, `kuukan` defaults to floating layout with fast muscle-memory controls:
 
-- **`alt+f`** stretches the focused window to full usable height right underneath the bar while keeping its horizontal column and width.
+- **`alt+f`** maximizes the focused window: it fills the display's whole area under the bar, which stays visible.
+- **`alt+h`** / **`alt+l`** snap it to the left or right half of that area; the two halves meet edge to edge.
+- **`alt+c`** centers it at its current size.
 - **`alt` + left-click drag** moves any window from anywhere inside it; **`alt` + right-click drag** (two-finger click-drag on a trackpad) resizes from anywhere without aiming for window edges.
 - **`shift+alt+1`…`0`** sends the focused window to another space (or toggles it to the second display if already there).
 
@@ -225,6 +227,9 @@ make apply
   "hotkeys": {
     "focus_pinned": "alt - g",
     "maximize": "alt - f",
+    "snap_left": "alt - h",
+    "snap_right": "alt - l",
+    "center": "alt - c",
     "theater": "shift + alt - f"
   },
   "link_router": {
@@ -255,7 +260,9 @@ The daemon reads its own settings from `~/.config/okiro/config.json` and applies
 | `alt + s / d / b / a / v` | Bring pinned app forward on space 1 (configurable in `pinned_apps`) |
 | `alt + n` / `alt + r` / `alt + w` | Create named space / rename current space / destroy current space |
 | `shift + alt + h` / `l` | Move current space (and its mirror) left / right |
-| `alt + f` | Maximize focused window vertically below the bar |
+| `alt + f` | Maximize focused window to fill the area below the bar |
+| `alt + h` / `alt + l` | Snap focused window to the left / right half of the area below the bar |
+| `alt + c` | Center focused window at its current size |
 | `shift + alt + f` | Toggle Theater mode on the active space (maximize & center window over black backdrop, minimal bar) |
 | `alt + left-click drag` | Move window under cursor |
 | `alt + right-click drag` | Resize window under cursor (two-finger click-drag on trackpad) |

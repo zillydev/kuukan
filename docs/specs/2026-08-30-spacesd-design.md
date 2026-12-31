@@ -35,7 +35,7 @@ Hard constraints verified: yabai signals can only fork/exec (`event_signal.c`), 
   timers: 5 s sweep, 1 s Dock│  all state  │   [int16 len][op][args]   space switch/destroy, window move/order
    badge poll (bg queue) ────┘             └─ Accessibility ────────► app activation (app command), Dock badges
                 ▲
-   control socket: spacesd -m focus/send/maximize/app/create/destroy/move/rename/mirror/repaint/status/axprompt/version
+   control socket: spacesd -m focus/send/maximize/snap/center/app/create/destroy/move/rename/mirror/repaint/status/axprompt/version
                    (skhd, sketchybarrc click scripts, prompt scripts, user)
 ```
 
@@ -82,7 +82,9 @@ Control socket `~/.config/spacesd/sock` (unix stream, same length-prefixed frami
 
 - `focus wN` / `focus I` — focus workspace `N` (the number on the bar, refused when display 1 has fewer) or the space with Mission Control index `I` on any display, and its pair; switch the near display first, then the far one (§8). skhd's `alt-N` passes `wN`; the space items' click scripts pass `I`, so an item on display 2 works.
 - `send wN` / `send I` — move the focused window to that space's primary, or to its mirror when the window is already on the primary. When that crosses displays, move and shrink the window into the area under the bar if it does not fit. skhd's `shift-alt-N`, and `shift-alt-g` for the pinned space.
-- `maximize` — stretch the focused window from under the bar to the bottom of its display, keeping its column; a window that cannot reach that height keeps its frame and the reply is an error. Reads the window server's frame, not yabai's, which is stale after a cross-display send. skhd's `alt-f`.
+- `maximize` / `snap left|right` — give the focused window the whole area under the bar of its display, or the left or right half of it. The left half is the rounded-down one, so the halves meet at any width. A window that cannot take that frame, give or take a text cell, keeps its own and the reply is an error. skhd's `alt-f`, `alt-h` and `alt-l`.
+- `center` — move the focused window to the middle of that area without resizing it, so a window with a fixed size works too; one larger than the area starts at its top left corner. skhd's `alt-c`.
+- `maximize`, `snap` and `center` read the window server's frame, not yabai's, which is stale after a cross-display send. They refuse tiled and native-fullscreen windows, and a focused window on a space that is not visible. They keep no state: no earlier frame is restored later.
 - `app <name>` — bring a pinned app's window forward on the pinned space: z-order top through SA `0x10`, then AX activation, re-claimed until the app is front and its window on top (about 450 ms, condition-gated). Without Accessibility it falls back to the window-server calls (on top, not focused). skhd's `alt-s/d/b/a/v` and the `app.*` click scripts.
 - `create [name]` — yabai create on D1 (the one unknown sid in two lists running; refused if that is unclear), optional name stored by UUID, focus it; with two displays, create the D2 mirror and record it at once. If the pair file cannot be read or saved, the workspace comes without a mirror, and the next connect after the file is writable makes it. The name prompt is `scripts/create_prompt.sh`, outside the daemon.
 - `send`, `destroy`, `move` and `rename` find their workspace in two space lists that agree and are refused while the lists do not. The last three are also refused while the displays have traded places.
@@ -121,7 +123,7 @@ spacesd/
   src/state.c/.h       live SLS/yabai state tables, names persistence, Dock badge refresh
   src/render.c/.h      diffed space-item rendering and pinned-app badge poller
   src/mirror.c/.h      multi-display mirroring, sync/resync, display reconfig lifecycle
-  src/actions.c/.h     control command handlers (focus, send, app, create, destroy, move, rename, maximize, theater, status)
+  src/actions.c/.h     control command handlers (focus, send, app, create, destroy, move, rename, maximize, snap, center, theater, pin, status)
   src/autofocus.c/.h   active-app window-close/minimize auto-focus to topmost remaining window on active Space
   src/skylight.c/.h    SLS externs + notification/query/window-iterator wrappers, AX observer/focus, Dock badges
   src/workspace.m/.h   NSWorkspace observers (space/wake/app lifecycle) + backdrop panels + app-name-for-pid

@@ -49,6 +49,6 @@ Invariants:
 
 ## 5. Verification
 
-- `make test`: `spacesd/tests/test.c` covers `yabai_parse_window_detail`, `theater_center_rect`, theater state table add/remove/prune, per-display bar visibility planning, and config parsing of `bar.height` / `widgets.*`; `spacesd/tests/replay_test.c` replays single- and dual-display theater toggles, space switches, space destroy pruning, and bar recovery.
+- `make test`: `spacesd/tests/test.c` covers `yabai_parse_window_detail`, `center_rect`, theater state table add/remove/prune, per-display bar visibility planning, and config parsing of `bar.height` / `widgets.*`; `spacesd/tests/replay_test.c` replays single- and dual-display theater toggles, space switches, space destroy pruning, and bar recovery.
 - `scripts/proofs/theater-mode.sh`: exercises `shift+alt+f` in the agent VM with a real window, verifying maximize+centering below the bar, black backdrop pixel coverage behind the transparent bar and margins, click absorption without defocusing the window, SketchyBar widget hiding/keeping, per-Space isolation across `alt+1`/`alt+2`, and toggle-off frame restoration.
 - Out of VM reach (host-only checks): live `mpv` aspect-ratio snapping on macOS, dual-display independent theater bar routing, hardware notch blending, and `media-control` playback updates.

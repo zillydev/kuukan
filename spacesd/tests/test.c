@@ -388,7 +388,8 @@ static void test_model(void) {
   assert(parse_cli_args(3, a_extra, &shadow) == CLI_ERR);
 
   // Hotkeys act on what was on screen at the press; a bar that reloads during a hang still needs its repaint.
-  const char* hotkeys[] = {"focus", "send", "app", "create", "destroy", "move", "rename", "maximize", "theater", "pin"};
+  const char* hotkeys[] = {"focus", "send", "app", "create", "destroy", "move", "rename", "maximize", "snap", "center",
+                           "theater", "pin"};
   for (size_t i = 0; i < sizeof(hotkeys) / sizeof(*hotkeys); i++) assert(command_expires(hotkeys[i]));
   assert(!command_expires("repaint") && !command_expires("status") && !command_expires("version"));
 
@@ -407,23 +408,44 @@ static void test_model(void) {
   assert(!request_is_stale(100800, 100000, 100000, 101500, 101500));
   assert(!request_is_stale(100000 + STALE_MS, 100000, 100000, 101500, 101500));
 
-  // Theater geometry: usable area below bar and aspect-ratio-clamped centering.
+  // Usable area below the bar, and centring in it.
   struct rect disp = {0.0, 0.0, 1512.0, 982.0};
   struct rect u = display_usable_rect(disp, 39);
   assert(u.x == 0.0 && u.y == 39.0 && u.w == 1512.0 && u.h == 943.0);
 
-  struct rect c16_9 = theater_center_rect(disp, 39, 1512.0, 850.0);
+  struct rect c16_9 = center_rect(disp, 39, 1512.0, 850.0);
   assert(c16_9.x == 0.0 && c16_9.y == 86.0 && c16_9.w == 1512.0 && c16_9.h == 850.0);
 
-  struct rect c4_3 = theater_center_rect(disp, 39, 1257.0, 943.0);
+  struct rect c4_3 = center_rect(disp, 39, 1257.0, 943.0);
   assert(c4_3.x == 128.0 && c4_3.y == 39.0 && c4_3.w == 1257.0 && c4_3.h == 943.0);
 
   struct rect disp2 = {1512.0, -200.0, 2560.0, 1440.0};
-  struct rect c2 = theater_center_rect(disp2, 39, 1920.0, 1080.0);
+  struct rect c2 = center_rect(disp2, 39, 1920.0, 1080.0);
   assert(c2.x == 1832.0 && c2.y == -1.0 && c2.w == 1920.0 && c2.h == 1080.0);
 
-  struct rect over = theater_center_rect(disp, 39, 2000.0, 1200.0);
+  struct rect over = center_rect(disp, 39, 2000.0, 1200.0);
   assert(over.x == 0.0 && over.y == 39.0);
+  struct rect odd_center = center_rect((struct rect){-1512.0, 982.0, 1512.0, 982.0}, 39, 501.0, 400.0);
+  assert(odd_center.x == -1007.0 && odd_center.y == 1293.0 && odd_center.w == 501.0 && odd_center.h == 400.0);
+  struct rect over_left = center_rect((struct rect){-1512.0, -982.0, 1512.0, 982.0}, 39, 1600.0, 300.0);
+  assert(over_left.x == -1512.0 && over_left.y == -622.0 && over_left.w == 1600.0);
+
+  // Snap targets: the halves meet and cover the usable area on any display, odd widths included.
+  const struct rect snap_disps[] = {
+    disp, disp2, {0.0, 0.0, 1511.0, 982.0}, {-1921.0, -300.0, 1921.0, 1080.0}, {-1080.0, 982.0, 1080.0, 1920.0},
+  };
+  for (size_t i = 0; i < sizeof(snap_disps) / sizeof(*snap_disps); i++) {
+    struct rect area = display_usable_rect(snap_disps[i], 39);
+    struct rect full = snap_rect(snap_disps[i], 39, SNAP_FULL);
+    struct rect l = snap_rect(snap_disps[i], 39, SNAP_LEFT), r = snap_rect(snap_disps[i], 39, SNAP_RIGHT);
+    assert(full.x == area.x && full.y == area.y && full.w == area.w && full.h == area.h);
+    assert(l.x == area.x && l.x + l.w == r.x && r.x + r.w == area.x + area.w);
+    assert(r.w - l.w >= 0.0 && r.w - l.w <= 1.0);
+    assert(l.y == area.y && r.y == area.y && l.h == area.h && r.h == area.h);
+  }
+  struct rect odd_l = snap_rect(snap_disps[3], 39, SNAP_LEFT), odd_r = snap_rect(snap_disps[3], 39, SNAP_RIGHT);
+  assert(odd_l.x == -1921.0 && odd_l.y == -261.0 && odd_l.w == 960.0 && odd_l.h == 1041.0);
+  assert(odd_r.x == -961.0 && odd_r.y == -261.0 && odd_r.w == 961.0 && odd_r.h == 1041.0);
 
   // A window sent to another display: moved inside the usable area, shrunk only where it is larger.
   struct rect big = fit_rect(u, (struct rect){0.0, -59.0, 1920.0, 1041.0});
@@ -444,11 +466,19 @@ static void test_model(void) {
   struct rect above = rect_onto_display(disp, 39, (struct rect){0.0, -1080.0, 1920.0, 1041.0});
   assert(above.x == 0.0 && above.y == 39.0 && above.w == 1512.0 && above.h == 943.0);
 
-  struct rect tall = {300.0, 39.0, 500.0, 943.0};
-  assert(maximize_reached(tall, tall));
-  assert(maximize_reached(tall, (struct rect){300.0, 39.0, 499.0, 938.0}));
-  assert(!maximize_reached(tall, (struct rect){300.0, 39.0, 500.0, 943.0 - MAXIMIZE_ROW_SLACK}));
-  assert(!maximize_reached(tall, (struct rect){300.0, 200.0, 500.0, 943.0}));
+  // Terminal lands on the nearest cell: 758x949 when asked for 756x943 (macOS 27.0).
+  struct rect half = {756.0, 39.0, 756.0, 943.0};
+  assert(frame_reached(half, half));
+  assert(frame_reached(half, (struct rect){756.4, 38.6, 756.0, 943.0}));
+  assert(frame_reached(half, (struct rect){756.0, 39.0, 758.0, 949.0}));
+  assert(frame_reached(half, (struct rect){756.0, 39.0, 750.0, 938.0}));
+  assert(!frame_reached(half, (struct rect){756.0, 39.0, 756.0 - CELL_SLACK, 943.0}));
+  assert(!frame_reached(half, (struct rect){756.0, 39.0, 756.0, 943.0 - CELL_SLACK}));
+  assert(!frame_reached(half, (struct rect){756.0, 39.0, 756.0 + CELL_SLACK / 2.0, 943.0}));
+  assert(!frame_reached(half, (struct rect){756.0, 39.0, 756.0, 943.0 + CELL_SLACK / 2.0}));
+  assert(!frame_reached(half, (struct rect){757.0, 39.0, 756.0, 943.0}));
+  assert(!frame_reached(half, (struct rect){0.0, 39.0, 756.0, 943.0}));
+  assert(!frame_reached(half, (struct rect){756.0, 200.0, 756.0, 943.0}));
 
   // Theater table add/find/remove and per-display bar plan.
   struct theater_entry tbl[4];

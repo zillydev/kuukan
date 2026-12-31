@@ -330,11 +330,28 @@ struct rect rect_onto_display(struct rect disp, int bar_height, struct rect win)
   return off ? fit_rect(display_usable_rect(disp, bar_height), win) : win;
 }
 
-bool maximize_reached(struct rect want, struct rect got) {
-  return fabs(got.y - want.y) < 1.0 && got.h > want.h - MAXIMIZE_ROW_SLACK;
+struct rect snap_rect(struct rect disp, int bar_height, enum snap_area area) {
+  struct rect r = display_usable_rect(disp, bar_height);
+  double left_w = floor(r.w / 2.0);
+  if (area == SNAP_LEFT) {
+    r.w = left_w;
+  } else if (area == SNAP_RIGHT) {
+    r.x += left_w;
+    r.w -= left_w;
+  }
+  return r;
 }
 
-struct rect theater_center_rect(struct rect disp, int bar_height, double win_w, double win_h) {
+static bool length_reached(double want, double got) {
+  return got > want - CELL_SLACK && got < want + CELL_SLACK / 2.0;
+}
+
+bool frame_reached(struct rect want, struct rect got) {
+  return fabs(got.x - want.x) < 1.0 && fabs(got.y - want.y) < 1.0
+      && length_reached(want.w, got.w) && length_reached(want.h, got.h);
+}
+
+struct rect center_rect(struct rect disp, int bar_height, double win_w, double win_h) {
   struct rect u = display_usable_rect(disp, bar_height);
   double x = u.x + (u.w - win_w) / 2.0;
   double y = u.y + (u.h - win_h) / 2.0;

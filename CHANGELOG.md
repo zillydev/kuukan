@@ -7,6 +7,7 @@ What changed in each release, written for people using kuukan. Build-time and in
 ## Unreleased
 
 ### Added
+- **Window snapping (`alt+h`, `alt+l`, `alt+c`):** snaps the focused window to the left or right half of the display's area under SketchyBar, or centers it at its current size (`hotkeys.snap_left`, `hotkeys.snap_right`, `hotkeys.center`). The keys apply system-wide, so apps do not receive them; set one to `""` to turn it off.
 - **Pin window on top (`shift+alt+p`):** toggles the focused window to stay above normal windows with an accent border ring (`bar.colors.mauve`) and follow across all Spaces (`hotkeys.pin`); pressing it again unpins the window onto the Space you are currently viewing.
 - **Keep-awake widget (`okiro`):** an icon left of the notch, between the todos and the theme toggle, keeps the Mac awake through the `okiro` daemon. Click it to start or end a session: a muted sleep icon means idle, a yellow coffee cup means the Mac is kept awake. `~/.config/okiro/config.json` sets how long a session lasts and whether the display may sleep. Set `widgets.okiro.bin` to the program's path, or `widgets.okiro.enabled` to `false` to remove it.
 - **Auto-focus remaining window on close/minimize:** when the frontmost app closes or minimizes its last window on the active Space while staying open (such as with another window on a different Space), `spacesd` focuses the topmost remaining visible window on that Space without switching Spaces.
@@ -16,6 +17,7 @@ What changed in each release, written for people using kuukan. Build-time and in
 - **Portable installation:** `make install` works from any clone path, creates the `spacesd-selfsign` signing certificate automatically, and renders `skhdrc` and the `spacesd` LaunchAgent plist without hardcoded paths.
 
 ### Changed
+- **`alt+f` fills the whole area under the bar:** it maximizes the focused window in width as well as height.
 - **Distinct session status indicators on spaces:** space items distinguish `waiting` (yellow `󰀨`), `unread` (blue `󰚩`), `running` (green), and `background` (teal `󰒓`) sessions from `session-status.json` in that colour priority, matching the `claude-manager` app palette and stacking glyphs when multiple states are active on one space.
 - **Safer `spacesd` deploys & Accessibility diagnostics:** deploy builds refuse to fall back to ad-hoc signing when `spacesd-selfsign` is missing, `spacesd` logs its Accessibility status at startup and on Dock badge read failures, and restarts warn if Accessibility permission (`ax=0`) is missing.
 - **Atomic SpaceLink updates:** installing or updating `~/Applications/SpaceLink.app` verifies the bundle signature and swaps it atomically with rollback on failure so the default browser is never left missing.
@@ -37,7 +39,7 @@ What changed in each release, written for people using kuukan. Build-time and in
 - **Hotkeys pressed while yabai hangs all running afterwards:** a hotkey pressed while `spacesd` is stuck, or left waiting for more than a second, is dropped, so repeated `alt+w` presses during a hang no longer close more workspaces once it ends. Quick presses in a row still all work.
 - **Windows too large for the display they are sent to:** sending a window to a smaller display (`shift+alt+1`…`0`, `shift+alt+g`), or closing a space (`alt+w`) whose windows are on the second display, moves it and shrinks only what does not fit, so its title bar stays below SketchyBar; a window that already fits keeps its size.
 - **`alt+f` and Theater mode after sending a window to the other display:** both use the window's real position, so maximizing no longer throws it back to the display it came from.
-- **`alt+f` on a window that cannot grow:** a window with a fixed or limited height, such as Calculator, stays where it was, and `spacesd -m maximize` answers with an error instead of "maximized".
+- **`alt+f` on a window that cannot grow:** a window with a fixed or limited size, such as Calculator, stays where it was, and `spacesd -m maximize` answers with an error instead of "maximized".
 - **Extra empty workspaces after a quick unplug:** unplugging the second display while its mirrors are still being created removes the ones made so far.
 - **New space names that did not stick:** once 64 names are saved, a new one replaces the oldest name of a space that no longer exists.
 - **Space names lost on a full disk:** `spacesd` replaces its saved space names and mirror pairs only after the new copy is completely written, and logs a save that fails.

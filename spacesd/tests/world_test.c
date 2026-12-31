@@ -25,12 +25,15 @@
 #include "../src/yabai_ipc.h"
 
 int g_cid = 1;
+// What state.c turns into display ids 1 and 2.
+#define DISPLAY_ONE CFSTR("Main")
+#define DISPLAY_TWO CFSTR("00000000-0000-0000-0000-000000000002")
 
 // ---- The desktop ----
 struct vspace { uint64_t sid; char uuid[40]; int display; int type; bool visible; };
 static struct vspace v_sp[MAX_SPACES];
 static int v_nsp, v_ndisp;
-struct vwin { uint32_t wid; uint64_t sid; bool sticky; bool above; bool fullscreen; bool offscreen; };
+struct vwin { uint32_t wid; uint64_t sid; bool sticky; bool above; bool fullscreen; bool tiled; bool offscreen; };
 static struct vwin v_win[32];
 static int v_nwin;
 static uint64_t v_next_sid, v_active;
@@ -187,7 +190,7 @@ CFArrayRef SLSCopyManagedDisplaySpaces(int cid) {
       CFRelease(sid); CFRelease(type); CFRelease(uuid); CFRelease(e);
     }
     CFMutableDictionaryRef disp = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    CFDictionarySetValue(disp, CFSTR("Display Identifier"), d == 1 ? CFSTR("one") : CFSTR("two"));
+    CFDictionarySetValue(disp, CFSTR("Display Identifier"), d == 1 ? DISPLAY_ONE : DISPLAY_TWO);
     CFDictionarySetValue(disp, CFSTR("Spaces"), list);
     CFArrayAppendValue(out, disp);
     CFRelease(list); CFRelease(disp);
@@ -196,7 +199,7 @@ CFArrayRef SLSCopyManagedDisplaySpaces(int cid) {
 }
 uint64_t SLSManagedDisplayGetCurrentSpace(int cid, CFStringRef ident) {
   (void)cid;
-  int d = CFEqual(ident, CFSTR("one")) ? 1 : 2, off = v_at(v_fault.sid);
+  int d = CFEqual(ident, DISPLAY_ONE) ? 1 : 2, off = v_at(v_fault.sid);
   if (off >= 0 && v_sp[off].display == d && wrong(F_CURRENT)) return v_sp[off].sid;
   for (int i = 0; i < v_nsp; i++) if (v_sp[i].display == d && v_sp[i].visible) return v_sp[i].sid;
   return 0;
@@ -206,8 +209,8 @@ uint64_t SLSGetActiveSpace(int cid) {
   uint64_t off = v_fault.sid;
   if (wrong(F_ACTIVE)) return off;
   int i = v_at(v_active);
-  if (i >= 0 && !v_sp[i].visible) return SLSManagedDisplayGetCurrentSpace(0, v_sp[i].display == 1 ? CFSTR("one") : CFSTR("two"));
-  return i >= 0 ? v_active : SLSManagedDisplayGetCurrentSpace(0, CFSTR("one"));
+  if (i >= 0 && !v_sp[i].visible) return SLSManagedDisplayGetCurrentSpace(0, v_sp[i].display == 1 ? DISPLAY_ONE : DISPLAY_TWO);
+  return i >= 0 ? v_active : SLSManagedDisplayGetCurrentSpace(0, DISPLAY_ONE);
 }
 int SLSSpaceGetType(int cid, uint64_t sid) {
   (void)cid;
@@ -262,7 +265,8 @@ static uint32_t v_ax_focused;
 static bool v_yabai_no_focused;
 static int v_frames_set, v_ax_fails;
 static bool v_fixed_size, v_rejects_size; // the app keeps its size: accepting a new one, or with an error
-static double v_max_h, v_row_h;           // it caps the height, or rounds it down to whole text rows
+static double v_max_h, v_min_w, v_row_h;  // it caps the height, has a least width, or rounds the height down to whole text rows
+static bool v_ax_untrusted;
 static CGRect v_shown;                    // what the window server still reports until v_shown_until
 static uint64_t v_lag_us, v_shown_until;
 CGError SLSGetWindowBounds(int cid, uint32_t wid, CGRect* f) {
@@ -342,6 +346,7 @@ bool yabai_parse_window_detail(const char* js, size_t len, struct yabai_win_info
     o->is_sticky = v_win[i].sticky;
     o->is_above = v_win[i].above;
     o->is_native_fullscreen = v_win[i].fullscreen;
+    o->is_tiled = v_win[i].tiled;
     break;
   }
   return wid != 0;
@@ -457,7 +462,7 @@ void ccm_sync(void) {}
 int ccm_load(const char* p, struct ccm_session* o, int max) { (void)p; (void)o; (void)max; return 0; }
 void autofocus_space_sync(void) {}
 int sls_dock_badges(struct dock_badge* o, int max) { (void)o; (void)max; return 0; }
-bool sls_ax_trusted(void) { return true; }
+bool sls_ax_trusted(void) { return !v_ax_untrusted; }
 bool sls_ax_prompt(void) { return true; }
 bool sls_window_set_front(uint32_t w) { (void)w; return true; }
 uint32_t sls_frontmost_window(const uint32_t* skip, int nskip) { (void)skip; (void)nskip; return 0; }
@@ -474,12 +479,17 @@ bool sls_window_live_state(uint32_t wid, CGRect* frame, bool* onscreen) {
 bool sls_window_is_front(uint32_t w) { (void)w; return true; }
 void sls_window_make_key(uint32_t w) { (void)w; }
 bool sls_window_ax_focus(pid_t p, uint32_t w) { (void)p; (void)w; return true; }
+static bool ax_refuses(void) {
+  if (v_ax_fails > 0) { v_ax_fails--; return true; }
+  return v_ax_untrusted;
+}
 bool sls_window_ax_set_frame(pid_t p, uint32_t w, CGRect f) {
   (void)p; (void)w;
   v_frames_set++;
-  if (v_ax_fails > 0) { v_ax_fails--; return false; }
+  if (ax_refuses()) return false;
   if (v_fixed_size || v_rejects_size) f.size = v_frame.size;
   if (v_max_h > 0 && f.size.height > v_max_h) f.size.height = v_max_h;
+  if (f.size.width < v_min_w) f.size.width = v_min_w;
   if (v_row_h > 0) f.size.height -= fmod(f.size.height, v_row_h);
   v_shown = v_frame;
   v_shown_until = v_us + v_lag_us;
@@ -487,13 +497,24 @@ bool sls_window_ax_set_frame(pid_t p, uint32_t w, CGRect f) {
   return true;
 }
 bool sls_window_ax_resize(pid_t p, uint32_t w, CGRect f) { return !v_rejects_size && sls_window_ax_set_frame(p, w, f); }
-bool sls_window_ax_set_origin(pid_t p, uint32_t w, CGPoint o) { (void)p; (void)w; v_frame.origin = o; return true; }
+bool sls_window_ax_set_origin(pid_t p, uint32_t w, CGPoint o) {
+  (void)p; (void)w;
+  if (ax_refuses()) return false;
+  v_frame.origin = o;
+  return true;
+}
 char* workspace_copy_app_name(pid_t p) { (void)p; return NULL; }
 bool workspace_activate_app(const char* n) { (void)n; return true; }
 pid_t workspace_pid_for_app(const char* n) { (void)n; return 0; }
 pid_t workspace_frontmost_pid(void) { return v_ax_focused ? 100 : 0; }
 bool workspace_activate_pid(pid_t p) { (void)p; return true; }
-bool workspace_display_bounds(uint32_t d, double* x, double* y, double* w, double* h) { (void)d; *x = *y = 0; *w = 1500; *h = 900; return true; }
+bool workspace_display_bounds(uint32_t d, double* x, double* y, double* w, double* h) {
+  *x = d == 2 ? -2001 : 0;
+  *y = d == 2 ? -100 : 0;
+  *w = d == 2 ? 2001 : 1500;
+  *h = d == 2 ? 1100 : 900;
+  return true;
+}
 void* workspace_backdrop_create(uint32_t d, uint32_t* w) { (void)d; *w = 0; return NULL; }
 void workspace_backdrop_resize(void* p, uint32_t d) { (void)p; (void)d; }
 void workspace_backdrop_destroy(void* p) { (void)p; }
@@ -562,7 +583,8 @@ static void world(void) {
   v_frame = CGRectMake(0, 40, 500, 400);
   v_frames_set = v_ax_fails = 0;
   v_fixed_size = v_rejects_size = false;
-  v_max_h = v_row_h = 0;
+  v_max_h = v_min_w = v_row_h = 0;
+  v_ax_untrusted = false;
   v_lag_us = v_shown_until = 0;
   v_swapped = v_silent = false;
   v_hang_on[0] = v_late[0] = '\0';
@@ -1212,9 +1234,9 @@ static void test_frames(void) {
   v_focused = 1;
   v_frame = CGRectMake(300, 200, 500, 400);
   expect("maximize", run(1, "maximize", NULL), "ok: window 1 maximized");
-  expect_frame("maximize", 300, 40, 500, 860);
+  expect_frame("maximize", 0, 40, 1500, 860);
   expect("maximize again", run(1, "maximize", NULL), "ok: window 1 maximized");
-  expect_frame("maximize again", 300, 40, 500, 860);
+  expect_frame("maximize again", 0, 40, 1500, 860);
   v_ax_fails = 1;
   expect("maximize, app hung", run(1, "maximize", NULL), "err: window 1 refused the frame");
 
@@ -1225,7 +1247,7 @@ static void test_frames(void) {
   v_lag_us = 200000;
   v_row_h = 14;
   expect("maximize by rows", run(1, "maximize", NULL), "ok: window 1 maximized");
-  expect_frame("maximize by rows", 300, 40, 500, 854);
+  expect_frame("maximize by rows", 0, 40, 1500, 854);
   assert(v_frames_set == 1);
 
   // Calculator rejects the size with an error, so it is never moved.
@@ -1275,6 +1297,102 @@ static void test_frames(void) {
   expect("theater", run(1, "theater", NULL), "ok: theater off mc=2");
   g_cfg.bar_height = 0;
   printf("ok    world: windows are fitted, maximized and put in Theater mode, and a refusal is retried or reported\n");
+}
+
+// alt+h, alt+l and alt+c, and what they share with alt+f.
+static void test_snaps(void) {
+  const struct { const char *cmd, *arg, *ok; } CMDS[] = {
+    {"maximize", NULL, "ok: window 1 maximized"},
+    {"snap", "left", "ok: window 1 snapped left"},
+    {"snap", "right", "ok: window 1 snapped right"},
+    {"center", NULL, "ok: window 1 centered"},
+  };
+  // Display 1 is 1500x900 at 0,0 and display 2, of an odd width, 2001x1100 at -2001,-100.
+  const double WANT[2][4][4] = {
+    {{0, 40, 1500, 860}, {0, 40, 750, 860}, {750, 40, 750, 860}, {500, 270, 500, 400}},
+    {{-2001, -60, 2001, 1060}, {-2001, -60, 1000, 1060}, {-1001, -60, 1001, 1060}, {-1251, 270, 500, 400}},
+  };
+  g_cfg.bar_height = 40;
+  for (int c = 0; c < 4; c++) {
+    const char* what = CMDS[c].arg ? CMDS[c].arg : CMDS[c].cmd;
+    bool moves_only = c == 3;
+    for (int d = 0; d < 2; d++) {
+      world();
+      v_focused = 1;
+      if (d) v_win[0].sid = sid_of("a");
+      v_frame = d ? CGRectMake(-1900, 100, 500, 400) : CGRectMake(300, 200, 500, 400);
+      v_lag_us = 60000;
+      const double* w = WANT[d][c];
+      for (int again = 0; again < 2; again++) {
+        expect(what, run(CMDS[c].arg ? 2 : 1, CMDS[c].cmd, CMDS[c].arg), CMDS[c].ok);
+        expect_frame(what, w[0], w[1], w[2], w[3]);
+      }
+      assert(v_frames_set == (moves_only ? 0 : 2));
+
+      // yabai loses the focus after a Space switch while a sticky window has it, and may name a hidden space for it.
+      world();
+      v_ax_focused = 1;
+      v_yabai_no_focused = true;
+      v_win[0].sticky = true;
+      v_win[0].sid = sid_of(d ? "c" : "C");
+      v_frame = d ? CGRectMake(-1900, 100, 500, 400) : CGRectMake(300, 200, 500, 400);
+      expect(what, run(CMDS[c].arg ? 2 : 1, CMDS[c].cmd, CMDS[c].arg), CMDS[c].ok);
+      expect_frame(what, w[0], w[1], w[2], w[3]);
+    }
+
+    const char* const REFUSALS[] = {
+      "err: window is tiled", "err: window is in native fullscreen", "err: no focused window", "err: no focused window",
+      "err: yabai is not answering", "err: window 1 refused the frame",
+      "err: window 1: no Accessibility permission, run spacesd -m axprompt",
+    };
+    for (int r = 0; r < 7; r++) {
+      world();
+      v_focused = 1;
+      v_frame = CGRectMake(300, 200, 500, 400);
+      if (r == 0) v_win[0].tiled = true;
+      if (r == 1) v_win[0].fullscreen = true;
+      if (r == 2) v_focused = 0;
+      if (r == 3) v_focused = 0, v_ax_focused = 1, v_win[0].sid = sid_of("B"); // the front app's window, on a hidden space
+      if (r == 4) v_silent = true;
+      if (r == 5) v_ax_fails = 1;
+      if (r == 6) v_ax_untrusted = true;
+      expect(what, run(CMDS[c].arg ? 2 : 1, CMDS[c].cmd, CMDS[c].arg), REFUSALS[r]);
+      expect_frame(what, 300, 200, 500, 400);
+    }
+
+    // A fixed or limited size: centred all the same, otherwise refused and put back.
+    for (int limit = 0; limit < 4; limit++) {
+      world();
+      v_focused = 1;
+      v_frame = CGRectMake(300, 200, 500, 400);
+      v_fixed_size = limit == 0;
+      v_rejects_size = limit == 1;
+      v_max_h = limit == 2 ? 600 : 0;
+      v_min_w = limit == 3 ? 800 : 0;
+      bool fits = moves_only || (limit == 3 && c == 0);
+      if (limit == 3) v_frame.size.width = 800;
+      expect(what, run(CMDS[c].arg ? 2 : 1, CMDS[c].cmd, CMDS[c].arg), fits ? CMDS[c].ok : "err: window 1 refused the frame");
+      if (!fits) expect_frame(what, 300, 200, limit == 3 ? 800 : 500, 400);
+      else if (moves_only) expect_frame(what, limit == 3 ? 350 : 500, 270, limit == 3 ? 800 : 500, 400);
+      else expect_frame(what, 0, 40, 1500, 860);
+    }
+  }
+
+  // Larger than the display: from its top left corner, at its own size.
+  world();
+  v_focused = 1;
+  v_frame = CGRectMake(300, 200, 1800, 1000);
+  expect("center, too large", run(1, "center", NULL), "ok: window 1 centered");
+  expect_frame("center, too large", 0, 40, 1800, 1000);
+
+  world();
+  v_focused = 1;
+  v_frame = CGRectMake(300, 200, 500, 400);
+  expect("snap without a side", run(1, "snap", NULL), "err: snap left|right");
+  expect("snap to an unknown side", run(2, "snap", "top"), "err: snap left|right");
+  expect_frame("snap without a side", 300, 200, 500, 400);
+  g_cfg.bar_height = 0;
+  printf("ok    world: a window is snapped to a half, maximized and centred on its own display, or stays as it was\n");
 }
 
 static void test_names(void) {
@@ -2361,6 +2479,7 @@ int main(void) {
   test_unsaved_create();
   test_spare();
   test_frames();
+  test_snaps();
   test_names();
   test_pin();
   test_latency();
