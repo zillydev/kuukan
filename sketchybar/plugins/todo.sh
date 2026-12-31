@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Usage: todo.sh [FILE]. The bar item name comes from sketchybar's $NAME.
+# Usage: todo.sh FILE [LABEL_CHARS]. The bar item name comes from sketchybar's $NAME.
 
 ITEM="${NAME:-todo}"
 TODO_FILE="${1:-}"
+LABEL_CHARS="${2:-}"
 DOING_MAX=5
 TODO_MAX=5
 ROW_HEIGHT=22
@@ -36,7 +37,32 @@ while IFS=$'\t' read -r kind text; do
     T) todos+=("$text") ;;
     C) total_done="$text" ;;
   esac
-done < <(awk -v dmax="$DOING_MAX" -v tmax="$TODO_MAX" '
+done < <(LC_ALL=C awk -v dmax="$DOING_MAX" -v tmax="$TODO_MAX" -v chars="$LABEL_CHARS" '
+  # label.max_chars counts code points, but CJK is up to 1.7 and emoji 2.3 Latin characters wide.
+  # Widths are in tenths of a Latin character, by UTF-8 lead byte, and rounded up where a block is mixed.
+  function fit(s,   i, n, lead, two, w, used, cut) {
+    # A bar that registered the script without LABEL_CHARS keeps whole labels.
+    if (!chars) return s
+    for (i = 1; i <= length(s); i += n) {
+      lead = substr(s, i, 1); two = substr(s, i, 2)
+      if (lead < "\300") { n = 1; w = 10 }
+      else if (lead < "\340") { n = 2; w = (lead < "\326") ? 10 : 17 }
+      else if (lead < "\360") {
+        n = 3; w = 17
+        if (lead == "\341" && two >= "\341\270") w = 10
+        if (lead == "\342") w = (two < "\342\214" || (two >= "\342\224" && two < "\342\230")) ? 10 : 23
+      }
+      else { n = 4; w = 23 }
+      if (used + w <= chars * 10 - 10) cut = i + n - 1
+      used += w
+      if (used > chars * 10) {
+        s = substr(s, 1, cut)
+        sub(/[[:space:]]+$/, "", s)
+        return s "…"
+      }
+    }
+    return s
+  }
   function clean(s) {
     sub(/^[[:space:]]*- \[ \] /, "", s)
     while (match(s, /\[[^]]+\]\([^)]+\)/)) {
@@ -45,6 +71,7 @@ done < <(awk -v dmax="$DOING_MAX" -v tmax="$TODO_MAX" '
       sub(/\]\([^)]+\)$/, "", seg)
       s = substr(s, 1, RSTART - 1) seg substr(s, RSTART + RLENGTH)
     }
+    gsub(/\t/, " ", s)
     return s
   }
   BEGIN { sec = "" }
@@ -55,8 +82,8 @@ done < <(awk -v dmax="$DOING_MAX" -v tmax="$TODO_MAX" '
     next
   }
   /^[[:space:]]*- \[ \]/ {
-    if (sec == "Doing" && dc < dmax) { print "D\t" clean($0); dc++ }
-    else if ((sec == "" || sec == "To-do") && tc < tmax) { print "T\t" clean($0); tc++ }
+    if (sec == "Doing" && dc < dmax) { print "D\t" fit(clean($0)); dc++ }
+    else if ((sec == "" || sec == "To-do") && tc < tmax) { print "T\t" fit(clean($0)); tc++ }
   }
   /^[[:space:]]*- \[x\]/ {
     if (sec == "" || sec == "Completed") done++

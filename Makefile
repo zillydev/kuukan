@@ -103,6 +103,7 @@ test: lint build build/spacelink-test
 	build/spacelink-test
 	scripts/tests/user_config_test.sh
 	scripts/tests/okiro_test.sh
+	scripts/tests/todo_test.sh
 	scripts/tests/prove_test.sh
 	scripts/tests/audio_volume_test.sh
 	$(MAKE) -C spacesd test

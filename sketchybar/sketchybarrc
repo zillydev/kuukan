@@ -386,6 +386,16 @@ fi
 
 add_todo_widget() {
   local name="$1" icon="$2" file="$3" i
+  # An 11 pt character of the default font is 6.6 pt wide; the checkbox and the paddings of a row take 40 pt.
+  local label_chars=45
+  local frame_width=$((40 + label_chars * 66 / 10))
+  local row=(
+    icon="󰄱" "icon.font=$FONT:Medium:12.0" "icon.color=$PEACH"
+    icon.padding_left=12 icon.padding_right=6
+    "label.font=$FONT:Medium:11.0" "label.color=$TEXT"
+    label.padding_right=12 "label.max_chars=$label_chars" label=""
+    width=0 align=left drawing=off background.drawing=off
+  )
   local args=(
     --add item "$name" q
     --set "$name" "icon=$icon"
@@ -404,7 +414,7 @@ add_todo_widget() {
                   popup.background.corner_radius=10
                   "popup.background.border_color=$SURFACE1"
                   popup.background.border_width=1
-                  "script=$PLUGIN_DIR/todo.sh '$file'"
+                  "script=$PLUGIN_DIR/todo.sh '$file' $label_chars"
     --subscribe "$name" mouse.clicked mouse.exited.global
     --add item "$name.section.doing" "popup.$name"
     --set "$name.section.doing" icon.drawing=off label="Doing" "label.font=$FONT:Bold:11.0"
@@ -412,12 +422,7 @@ add_todo_widget() {
                                 width=0 align=left drawing=off background.drawing=off
   )
   for i in 0 1 2 3 4; do
-    args+=(--add item "$name.item.$i" "popup.$name"
-           --set "$name.item.$i" icon="󰄱" "icon.font=$FONT:Medium:12.0" "icon.color=$PEACH"
-                                 icon.padding_left=12 icon.padding_right=6
-                                 "label.font=$FONT:Medium:11.0" "label.color=$TEXT"
-                                 label.padding_right=12 label.max_chars=50 label=""
-                                 width=0 align=left drawing=off background.drawing=off)
+    args+=(--add item "$name.item.$i" "popup.$name" --set "$name.item.$i" "${row[@]}")
   done
   args+=(
     --add item "$name.section.todo" "popup.$name"
@@ -426,12 +431,7 @@ add_todo_widget() {
                                width=0 align=left drawing=off background.drawing=off
   )
   for i in 5 6 7 8 9; do
-    args+=(--add item "$name.item.$i" "popup.$name"
-           --set "$name.item.$i" icon="󰄱" "icon.font=$FONT:Medium:12.0" "icon.color=$PEACH"
-                                 icon.padding_left=12 icon.padding_right=6
-                                 "label.font=$FONT:Medium:11.0" "label.color=$TEXT"
-                                 label.padding_right=12 label.max_chars=50 label=""
-                                 width=0 align=left drawing=off background.drawing=off)
+    args+=(--add item "$name.item.$i" "popup.$name" --set "$name.item.$i" "${row[@]}")
   done
   args+=(
     --add item "$name.summary" "popup.$name"
@@ -439,7 +439,7 @@ add_todo_widget() {
                           "label.color=$SUBTEXT" label.padding_left=12 label.padding_right=12
                           width=0 align=left background.drawing=off
     --add item "$name.popup_frame" "popup.$name"
-    --set "$name.popup_frame" width=260 icon.drawing=off label.drawing=off background.drawing=off
+    --set "$name.popup_frame" "width=$frame_width" icon.drawing=off label.drawing=off background.drawing=off
   )
   sketchybar "${args[@]}"
 }
