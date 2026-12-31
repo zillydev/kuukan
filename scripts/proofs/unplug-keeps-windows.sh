@@ -6,6 +6,8 @@ cd "$(git rev-parse --show-toplevel)"
 
 LOG='tr -d "\0" <~/agent-logs/spacesd.log'
 WINDOW='yabai -m query --windows | jq "first(.[] | select(.app == \"TextEdit\"))"'
+# Where the window server draws TextEdit. Show Desktop pushes it aside without yabai noticing.
+DRAWN='osascript -l JavaScript -e "ObjC.import(\"CoreGraphics\"); ObjC.deepUnwrap(ObjC.castRefToObject(\$.CGWindowListCopyWindowInfo(1, 0))).filter(w => w.kCGWindowOwnerName == \"TextEdit\" && w.kCGWindowLayer == 0).map(w => [w.kCGWindowBounds.X, w.kCGWindowBounds.Y].join()).join(\" \")"'
 state() { scripts/ui run "$WINDOW | jq -c '[.space, .display, .frame]'; $LOG | tail -12"; }
 in_log() { scripts/ui until --timeout "${3:-10}" "test \"\$($LOG | grep -c '$1')\" -ge $2" >/dev/null || { echo "spacesd did not log '$1' $2 times: $(state)"; exit 1; }; }
 count() { scripts/ui run "$LOG | grep -c '$1' || true"; }
@@ -44,6 +46,8 @@ echo "ok a mirror's window folds onto its space"
 
 with_window_on_mirror
 scripts/ui spacesd focus 1 >/dev/null
+scripts/ui until "yabai -m query --spaces | jq -e 'any(.[]; .index == 1 and .\"is-visible\")'" >/dev/null || { echo "space 1 is not showing, so the drag has nowhere to drop: $(state)"; exit 1; }
+scripts/ui until "test \"\$($DRAWN)\" = 1800,200" >/dev/null || { echo "TextEdit is drawn at $(scripts/ui run "$DRAWN"), not under the drag: $(state)"; exit 1; }
 scripts/ui drag 2050 212 700 300
 on_space 1 "the drag did not put TextEdit on space 1"
 noted 0

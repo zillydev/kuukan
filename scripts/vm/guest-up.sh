@@ -117,6 +117,9 @@ rc_running && { echo "sketchybarrc still running after 30s"; exit 1; }
 if [ "$(defaults read com.apple.WindowManager StandardHideWidgets 2>/dev/null)" != 1 ]; then
   defaults write com.apple.WindowManager StandardHideWidgets -int 1 && killall WindowManager
 fi
+# By default a click on the wallpaper pushes every window aside, and yabai and Accessibility keep reporting the old
+# frames, so the next click or drag at a window lands on Finder. WindowManager applies this without a restart.
+defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool false || exit 1
 guestinput clear-notifications >/dev/null || exit 1
 # A headless VM's pointer rests at the top-left corner, where it reveals the autohidden menu bar;
 # last, since restarting WindowManager shows it again.
