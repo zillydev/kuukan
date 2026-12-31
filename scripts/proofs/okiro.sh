@@ -2,12 +2,14 @@
 # The keep-awake item left of the notch: click toggle, live config, Theater mode and a stopped daemon, against a real
 # okiro daemon in the guest that only pretends to run pmset. OKIRO_BIN names the host build to test.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
 
-if [[ -n "${OKIRO_BIN:-}" && ! ( -f "$OKIRO_BIN" && -x "$OKIRO_BIN" ) ]]; then
-  echo "OKIRO_BIN=$OKIRO_BIN is not an executable okiro build"
-  exit 1
+# A relative OKIRO_BIN is relative to the caller's directory, so it is resolved before the cd.
+if [[ -n "${OKIRO_BIN:-}" ]]; then
+  [[ -f "$OKIRO_BIN" && -x "$OKIRO_BIN" ]] || { echo "OKIRO_BIN=$OKIRO_BIN is not an executable okiro build"; exit 1; }
+  [[ "$OKIRO_BIN" == /* ]] || OKIRO_BIN="$PWD/$OKIRO_BIN"
 fi
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
+
 okiro_bin=""
 for f in "${OKIRO_BIN:-}" "$PWD/../../scratch/okiro/bin/okiro" "$HOME/.local/bin/okiro" "$(command -v okiro || true)"; do
   if [[ -f "$f" && -x "$f" ]]; then okiro_bin="$f"; break; fi

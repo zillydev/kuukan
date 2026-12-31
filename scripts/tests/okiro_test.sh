@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The okiro bar item: sketchybarrc's layout for each widget combination, and the plugin with stand-ins for sketchybar and okiro.
+# The okiro bar item: sketchybarrc's layout for each widget combination, the plugin with stand-ins for sketchybar and
+# okiro, and which build the VM proof picks.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
@@ -122,5 +123,34 @@ a forced update|forced||--bar-sync
 a routine update|routine||--bar-sync
 EOT
 is "another event does nothing" "$(event mouse.exited.global)" ""
+
+# ===== proofs/okiro.sh =====
+# A copy of the proof whose agent-app.sh prints its directory and fails, so a run ends before it reaches a VM.
+mkdir -p "$T/checkout/scripts/proofs" "$T/elsewhere/build"
+cp "$ROOT/scripts/proofs/okiro.sh" "$T/checkout/scripts/proofs/okiro.sh"
+printf '#!/bin/sh\necho "in $(pwd -P)" >&2\nexit 1\n' >"$T/checkout/scripts/agent-app.sh"
+cp "$BIN" "$T/elsewhere/build/okiro"
+echo "not a program" >"$T/elsewhere/build/notes"
+chmod +x "$T/checkout/scripts/agent-app.sh"
+CHECKOUT="$(cd "$T/checkout" && pwd -P)"
+ELSEWHERE="$(cd "$T/elsewhere" && pwd -P)"
+# proof SCRIPT OKIRO_BIN: what SCRIPT prints and its exit code, run from a directory outside any git repository.
+proof() { (cd "$ELSEWHERE" && rc=0 && { OKIRO_BIN="$2" bash "$1" 2>&1 || rc=$?; } && echo "exit $rc"); }
+
+for refused in /nowhere/okiro build/missing build/notes build "$ELSEWHERE/build/notes"; do
+  is "proof: refuses OKIRO_BIN=$refused" "$(proof "$CHECKOUT/scripts/proofs/okiro.sh" "$refused")" \
+    "OKIRO_BIN=$refused is not an executable okiro build"$'\n'"exit 1"
+done
+for given in build/okiro "$ELSEWHERE/build/okiro"; do
+  for script in "$CHECKOUT/scripts/proofs/okiro.sh" ../checkout/scripts/proofs/okiro.sh; do
+    is "proof: ${script%%/*}/… uses OKIRO_BIN=$given" "$(proof "$script" "$given")" \
+      "okiro build under test: $ELSEWHERE/build/okiro"$'\n'"in $CHECKOUT"$'\n'"exit 1"
+  done
+done
+# scripts/prove runs a proof by a path relative to the checkout, which cd looks up in CDPATH first.
+mkdir -p "$T/decoy/scripts/proofs"
+is "proof: CDPATH does not move it to another checkout" \
+  "$(cd "$CHECKOUT" && rc=0 && { CDPATH="$T/decoy" OKIRO_BIN="$ELSEWHERE/build/okiro" bash scripts/proofs/okiro.sh 2>&1 || rc=$?; } && echo "exit $rc")" \
+  "okiro build under test: $ELSEWHERE/build/okiro"$'\n'"in $CHECKOUT"$'\n'"exit 1"
 
 exit $bad
