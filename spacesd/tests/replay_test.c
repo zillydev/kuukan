@@ -1219,6 +1219,29 @@ static void test_autofocus_close_and_guards(const char* pairs_file) {
   clock_advance(60);
   assert(v_nax_focus == 1 && v_ax_focus_wids[0] == 201 && v_ax_focus_pids[0] == 200);
 
+  // A window entering native fullscreen is on no space, and its new one is listed without a window. An app that closes
+  // its window while a fullscreen space elsewhere has one still hands over the focus.
+  for (int closes = 0; closes < 2; closes++) {
+    world_reset(pairs_file);
+    g_ndisplays = 1;
+    world_add_space(1, "p1", false);
+    g1 = world_add_space(1, "g1", true);
+    sid1 = g_sp[g1].sid;
+    v_active_sid = sid1;
+    world_add_win_pid(101, sid1, 100);
+    world_add_win_pid(201, sid1, 200);
+    v_front_pid = 100;
+    autofocus_app_activated(100);
+    g2 = world_add_space(1, "full", false);
+    g_sp[g2].fullscreen = true;
+    if (closes) world_add_win_pid(102, g_sp[g2].sid, 100);
+    world_remove_win(101);
+    // AppKit animates with a window of its own, which it closes.
+    autofocus_window_event(100, closes ? 101 : 999, "destroyed");
+    clock_advance(300);
+    assert(v_nax_focus == closes);
+  }
+
   printf("ok    replay: autofocus on close/minimize, chain close, and all guards\n");
 }
 

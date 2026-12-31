@@ -13,7 +13,7 @@ Pressing `shift+alt+f` (`hotkeys.theater`) toggles **Theater mode** for the acti
 - **Window maximize and center:** if a window on the active Space is focused, save its frame, resize it to fit the usable area below SketchyBar (`display.w × (display.h - bar.height)`), re-read its actual frame after aspect-ratio clamping (`mpv`), and center it in that usable rect. On toggle-off, restore the saved frame if that window is still on the Space.
 - **Per-Space solid-black backdrop:** cover the full display (`y = 0` to bottom, including behind transparent SketchyBar) with a borderless, opaque `#000000`, non-activating `NSPanel` pinned to that single Space, ordered below all normal windows and above wallpaper/desktop icons, silently absorbing mouse clicks so clicking black margins never defocuses `mpv`.
 - **Per-display minimal SketchyBar:** on any display currently showing a Theater Space, keep only the space strip (`space.2`…`space.22`), the configured bar pinned-app icons (`apps_bracket`, `app.*`, `spacer.2`), and the clock (`clock`). Hide battery/volume (`status_bracket`), CPU/RAM (`cpu_bracket`), theme (`theme_bracket`), keep-awake (`okiro_bracket`), todos (`todo_bracket`, configured `todo.*`), and media (`media.spacer`, `media.anchor`), closing any open popups on hidden items.
-- **Manual exit:** theater mode stays active on that Space across window closes, opens, and Space switches until toggled off with `shift+alt+f` (or until the Space itself is destroyed). Switching to another Space via `alt+N` immediately restores the full bar; switching back returns to the minimal bar and black backdrop.
+- **Manual exit:** theater mode stays active on that Space across window closes, opens, and Space switches until toggled off with `shift+alt+f` (or until its window goes fullscreen with `fn+f`, or the Space itself is destroyed). Switching to another Space via `alt+N` immediately restores the full bar; switching back returns to the minimal bar and black backdrop.
 
 Non-goals: mutating macOS desktop wallpaper preferences, auto-exiting on window close or focus loss, persisting theater mode across `spacesd` restarts, hiding `mpv`'s own window chrome.
 
@@ -27,6 +27,7 @@ stateDiagram-v2
     Normal --> Theater : spacesd -m theater (save frame, resize+center, create backdrop, render bar)
     Theater --> Normal : spacesd -m theater (restore frame if wid on space, destroy backdrop, render bar)
     Theater --> Theater : space switch / wake / repaint / display resize (keep entry, re-apply bar visibility & backdrop bounds)
+    Theater --> Normal : spacesd -m fullscreen on its window (as toggling off, then native fullscreen)
     Theater --> Normal : space destroyed (drop orphan entry, destroy backdrop, render bar)
 ```
 
@@ -45,7 +46,7 @@ Invariants:
 - `config.default.json`: adds `hotkeys.theater` (default `"shift + alt - f"`).
 - `scripts/render-skhdrc.sh`: renders `hotkeys.theater` as `<hotkey> : ~/.config/kuukan/spacesd/bin/spacesd -m theater`; `skhd/skhdrc` regenerated via `--default`.
 - `spacesd/src/config.c`: extends `kuukan_config` with `bar_height` (default `39`), widget enable flags (`w_battery`, `w_volume`, `w_cpu_ram`, `w_theme`, `w_okiro`, `w_media`, defaulting `true`), and `todos[]` item IDs (`widgets.todos[].id`) so bar hiding respects user overrides in `~/.config/kuukan/config.json`.
-- `spacesd -m theater`: toggles theater mode on the active Space (`SLSGetActiveSpace`, without collapsing display 2 to primary). `spacesd -m status` reports `theater=<count>` in the header and `theater=1` on active Theater spaces.
+- `spacesd -m theater`: toggles theater mode on the active Space (`SLSGetActiveSpace`, without collapsing display 2 to primary); refused on a native fullscreen Space, which goes away with its window. `spacesd -m status` reports `theater=<count>` in the header and `theater=1` on active Theater spaces.
 
 ## 5. Verification
 

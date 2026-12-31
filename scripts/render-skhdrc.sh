@@ -39,7 +39,7 @@ render() {
     printf '.blacklist [\n%s\n]\n\n' "$bl"
   fi
 
-  local focus_pinned send_pinned focus_mod send_mod maximize snap_left snap_right center theater pin move_left move_right create_sp rename_sp destroy_sp restart_yabai
+  local focus_pinned send_pinned focus_mod send_mod maximize snap_left snap_right center fullscreen theater pin move_left move_right create_sp rename_sp destroy_sp restart_yabai
   {
     IFS= read -r focus_pinned
     IFS= read -r send_pinned
@@ -49,6 +49,7 @@ render() {
     IFS= read -r snap_left
     IFS= read -r snap_right
     IFS= read -r center
+    IFS= read -r fullscreen
     IFS= read -r theater
     IFS= read -r pin
     IFS= read -r move_left
@@ -67,6 +68,7 @@ render() {
       (.snap_left // ""),
       (.snap_right // ""),
       (.center // ""),
+      (.fullscreen // ""),
       (.theater // ""),
       (.pin // ""),
       (.move_space_left // ""),
@@ -111,6 +113,7 @@ render() {
   [[ -n "$snap_left" ]] && printf '%s : %s -m snap left\n' "$snap_left" "$SPACESD"
   [[ -n "$snap_right" ]] && printf '%s : %s -m snap right\n' "$snap_right" "$SPACESD"
   [[ -n "$center" ]] && printf '%s : %s -m center\n' "$center" "$SPACESD"
+  [[ -n "$fullscreen" ]] && printf '%s : %s -m fullscreen\n' "$fullscreen" "$SPACESD"
   [[ -n "$theater" ]] && printf '%s : %s -m theater\n' "$theater" "$SPACESD"
   [[ -n "$pin" ]] && printf '%s : %s -m pin\n' "$pin" "$SPACESD"
   [[ -n "$send_pinned" ]] && printf '%s : %s -m send 1 || [ $? -eq 75 ] || %s -m focus 1\n' "$send_pinned" "$SPACESD" "$SPACESD"

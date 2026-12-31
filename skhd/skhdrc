@@ -41,6 +41,7 @@ alt - f : ~/.config/kuukan/spacesd/bin/spacesd -m maximize
 alt - h : ~/.config/kuukan/spacesd/bin/spacesd -m snap left
 alt - l : ~/.config/kuukan/spacesd/bin/spacesd -m snap right
 alt - c : ~/.config/kuukan/spacesd/bin/spacesd -m center
+fn - f : ~/.config/kuukan/spacesd/bin/spacesd -m fullscreen
 shift + alt - f : ~/.config/kuukan/spacesd/bin/spacesd -m theater
 shift + alt - p : ~/.config/kuukan/spacesd/bin/spacesd -m pin
 shift + alt - g : ~/.config/kuukan/spacesd/bin/spacesd -m send 1 || [ $? -eq 75 ] || ~/.config/kuukan/spacesd/bin/spacesd -m focus 1

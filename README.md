@@ -70,6 +70,7 @@ Rather than fighting macOS dialogs and sidebars with a rigid tiling tree, `kuuka
 - **`alt+f`** maximizes the focused window: it fills the display's whole area under the bar, which stays visible.
 - **`alt+h`** / **`alt+l`** snap it to the left or right half of that area; the two halves meet edge to edge.
 - **`alt+c`** centers it at its current size.
+- **`fn+f`** takes it into native macOS fullscreen and back, in apps without a shortcut of their own too.
 - **`alt` + left-click drag** moves any window from anywhere inside it; **`alt` + right-click drag** (two-finger click-drag on a trackpad) resizes from anywhere without aiming for window edges.
 - **`shift+alt+1`…`0`** sends the focused window to another space (or toggles it to the second display if already there).
 
@@ -230,6 +231,7 @@ make apply
     "snap_left": "alt - h",
     "snap_right": "alt - l",
     "center": "alt - c",
+    "fullscreen": "fn - f",
     "theater": "shift + alt - f"
   },
   "link_router": {
@@ -263,6 +265,7 @@ The daemon reads its own settings from `~/.config/okiro/config.json` and applies
 | `alt + f` | Maximize focused window to fill the area below the bar |
 | `alt + h` / `alt + l` | Snap focused window to the left / right half of the area below the bar |
 | `alt + c` | Center focused window at its current size |
+| `fn + f` | Toggle native macOS fullscreen for the focused window |
 | `shift + alt + f` | Toggle Theater mode on the active space (maximize & center window over black backdrop, minimal bar) |
 | `alt + left-click drag` | Move window under cursor |
 | `alt + right-click drag` | Resize window under cursor (two-finger click-drag on trackpad) |

@@ -389,7 +389,7 @@ static void test_model(void) {
 
   // Hotkeys act on what was on screen at the press; a bar that reloads during a hang still needs its repaint.
   const char* hotkeys[] = {"focus", "send", "app", "create", "destroy", "move", "rename", "maximize", "snap", "center",
-                           "theater", "pin"};
+                           "theater", "pin", "fullscreen"};
   for (size_t i = 0; i < sizeof(hotkeys) / sizeof(*hotkeys); i++) assert(command_expires(hotkeys[i]));
   assert(!command_expires("repaint") && !command_expires("status") && !command_expires("version"));
 

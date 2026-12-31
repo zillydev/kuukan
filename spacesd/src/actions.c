@@ -422,41 +422,68 @@ static bool query_window_by_id(uint32_t wid, struct yabai_win_info* out) {
   return true;
 }
 
+// yabai has no record of some windows, as of one that an app restores straight into native fullscreen (macOS 27.0).
+static bool window_from_server(uint32_t wid, pid_t pid, struct yabai_win_info* out) {
+  if (!rebuild_windows()) return false;
+  for (int w = 0; w < g_nwin; w++) {
+    int si = g_win[w].wid == wid ? sp_by_sid(g_win[w].sid) : -1;
+    struct rect r;
+    if (si < 0 || !window_live_rect(wid, &r)) continue;
+    *out = (struct yabai_win_info){.wid = wid, .pid = pid, .space = g_sp[si].mc, .display = g_sp[si].display,
+                                   .x = r.x, .y = r.y, .w = r.w, .h = r.h, .has_frame = true, .is_floating = true,
+                                   .is_native_fullscreen = g_sp[si].fullscreen, .is_sticky = g_win[w].sticky};
+    return true;
+  }
+  return false;
+}
+
 // The focused window, or false with the reply set.
 static bool focused_window(struct yabai_win_info* wi, char* reply, size_t rsz) {
   if (query_window_by_id(0, wi)) return true;
   // yabai drops its focused-window cache after a Space switch while a sticky window stays focused.
-  uint32_t ax_wid = sls_ax_focused_window(workspace_frontmost_pid());
-  if (ax_wid && query_window_by_id(ax_wid, wi)) return true;
+  pid_t pid = workspace_frontmost_pid();
+  uint32_t ax_wid = sls_ax_focused_window(pid);
+  if (ax_wid && (query_window_by_id(ax_wid, wi) || (!yabai_silent() && window_from_server(ax_wid, pid, wi)))) return true;
   snprintf(reply, rsz, yabai_silent() ? "err: yabai is not answering" : "err: no focused window");
   return false;
 }
 
-// The focused window if its frame is free to change, and its display's bounds, or false with the reply set.
-static bool placeable_window(struct yabai_win_info* wi, struct rect* disp, char* reply, size_t rsz) {
+// The focused window and the index of its space, or false with the reply set.
+static bool focused_on_screen(struct yabai_win_info* wi, int* si, char* reply, size_t rsz) {
   rebuild_spaces();
   if (!focused_window(wi, reply, rsz)) return false;
+  *si = sp_by_mc(wi->space);
+  if (*si < 0) { refuse_unclear(reply, rsz); return false; }
+  // The front app keeps its focused window when the user goes to a space without one. For a sticky window yabai may
+  // name a hidden space, but one on the right display (seen on macOS 27.0).
+  if (!wi->is_sticky && !g_sp[*si].visible) { snprintf(reply, rsz, "err: no focused window"); return false; }
+  return true;
+}
+
+// The focused window if its frame is free to change, and its display's bounds, or false with the reply set.
+static bool placeable_window(struct yabai_win_info* wi, struct rect* disp, char* reply, size_t rsz) {
+  int si;
+  if (!focused_on_screen(wi, &si, reply, rsz)) return false;
   if (!wi->has_frame) { snprintf(reply, rsz, "err: no focused window"); return false; }
   if (wi->is_native_fullscreen || wi->is_tiled) {
     snprintf(reply, rsz, "err: window is %s", wi->is_tiled ? "tiled" : "in native fullscreen");
     return false;
   }
-  // For a sticky window yabai may name a hidden space, but one on the right display (seen on macOS 27.0).
-  int si = sp_by_mc(wi->space);
-  if (si < 0 || !workspace_display_bounds(g_sp[si].display_id, &disp->x, &disp->y, &disp->w, &disp->h)) {
+  if (!workspace_display_bounds(g_sp[si].display_id, &disp->x, &disp->y, &disp->w, &disp->h)) {
     snprintf(reply, rsz, "err: display bounds unavailable");
     return false;
   }
-  // The front app keeps its focused window when the user goes to a space without one.
-  if (!wi->is_sticky && !g_sp[si].visible) { snprintf(reply, rsz, "err: no focused window"); return false; }
   return true;
 }
 
+static void refuse_window(uint32_t wid, const char* why, char* reply, size_t rsz) {
+  if (sls_ax_trusted()) snprintf(reply, rsz, "err: window %u %s", wid, why);
+  else snprintf(reply, rsz, "err: window %u: no Accessibility permission, run spacesd -m axprompt", wid);
+}
+
 static void refuse_frame(const char* cmd, uint32_t wid, struct rect want, char* reply, size_t rsz) {
-  bool trusted = sls_ax_trusted();
-  logln("%s: window %u refused %.0f,%.0f %.0fx%.0f (ax=%d)", cmd, wid, want.x, want.y, want.w, want.h, trusted);
-  snprintf(reply, rsz, trusted ? "err: window %u refused the frame"
-                               : "err: window %u: no Accessibility permission, run spacesd -m axprompt", wid);
+  logln("%s: window %u refused %.0f,%.0f %.0fx%.0f (ax=%d)", cmd, wid, want.x, want.y, want.w, want.h, sls_ax_trusted());
+  refuse_window(wid, "refused the frame", reply, rsz);
 }
 
 #define REACH_WAIT_MS 500
@@ -574,11 +601,31 @@ static void cmd_pin(char* reply, size_t rsz) {
   snprintf(reply, rsz, "ok: window %u pinned", wi.wid);
 }
 
+// Ends Theater mode on a space, putting its window back if that is still there; false if it was not on.
+static bool theater_off(int si) {
+  struct theater_entry ent;
+  if (!theater_remove(g_theater, &g_ntheater, g_sp[si].uuid, &ent)) return false;
+  workspace_backdrop_destroy(ent.panel);
+  if (ent.wid != 0 && ent.has_saved_frame) {
+    struct yabai_win_info cur;
+    if (query_window_by_id(ent.wid, &cur) && cur.space == g_sp[si].mc) {
+      window_set_rect(cur.pid, ent.wid, ent.saved_frame);
+      char err[128] = "";
+      if (ent.was_tiled) yabai_cmdf(err, sizeof(err), "window %u --toggle float", ent.wid);
+    }
+  }
+  render(false);
+  logln("theater: off mc=%d d%d %.8s wid=%u", g_sp[si].mc, g_sp[si].display, g_sp[si].uuid, ent.wid);
+  return true;
+}
+
 static void cmd_theater(char* reply, size_t rsz) {
   rebuild_spaces();
   uint64_t active = SLSGetActiveSpace(g_cid);
   int si = sp_by_sid(active);
   if (si < 0) { snprintf(reply, rsz, "err: no active space"); return; }
+  if (theater_off(si)) { snprintf(reply, rsz, "ok: theater off mc=%d", g_sp[si].mc); return; }
+  if (g_sp[si].fullscreen) { snprintf(reply, rsz, "err: the space is in native fullscreen"); return; }
 
   char sp_uuid[40];
   memcpy(sp_uuid, g_sp[si].uuid, sizeof(sp_uuid));
@@ -586,24 +633,6 @@ static void cmd_theater(char* reply, size_t rsz) {
   int disp_idx = g_sp[si].display;
   uint32_t disp_id = g_sp[si].display_id;
   char err[128] = "";
-
-  if (theater_find(g_theater, g_ntheater, sp_uuid) >= 0) {
-    struct theater_entry ent;
-    theater_remove(g_theater, &g_ntheater, sp_uuid, &ent);
-    workspace_backdrop_destroy(ent.panel);
-    if (ent.wid != 0 && ent.has_saved_frame) {
-      struct yabai_win_info cur;
-      if (query_window_by_id(ent.wid, &cur) && cur.space == sp_mc) {
-        window_set_rect(cur.pid, ent.wid, ent.saved_frame);
-        if (ent.was_tiled)
-          yabai_cmdf(err, sizeof(err), "window %u --toggle float", ent.wid);
-      }
-    }
-    render(false);
-    logln("theater: off mc=%d d%d %.8s wid=%u", sp_mc, disp_idx, sp_uuid, ent.wid);
-    snprintf(reply, rsz, "ok: theater off mc=%d", sp_mc);
-    return;
-  }
 
   struct rect disp = {0};
   if (!workspace_display_bounds(disp_id, &disp.x, &disp.y, &disp.w, &disp.h)) {
@@ -640,6 +669,31 @@ static void cmd_theater(char* reply, size_t rsz) {
   snprintf(reply, rsz, "ok: theater on mc=%d wid=%u%s", sp_mc, ent->wid,
            sized ? "" : sls_ax_trusted() ? " (the window refused the size)"
                                          : " (window not resized: no Accessibility permission, run spacesd -m axprompt)");
+}
+
+static void cmd_fullscreen(char* reply, size_t rsz) {
+  struct yabai_win_info wi;
+  int si;
+  if (!focused_on_screen(&wi, &si, reply, rsz)) return;
+  // The app's own state decides the direction; yabai's follows it late.
+  enum ax_fullscreen state = sls_window_ax_fullscreen(wi.pid, wi.wid);
+  bool enter = state == AX_FULLSCREEN_OFF;
+  const char* why = NULL;
+  if (state == AX_FULLSCREEN_UNKNOWN) why = "did not answer";
+  else if (state == AX_FULLSCREEN_NONE) why = "has no native fullscreen";
+  // On its way there the window server lists the window nowhere, so its pin's border would go as if it had closed.
+  else if (enter && (wi.is_sticky || wi.is_above)) why = "is pinned, unpin it first";
+  bool ended_theater = false;
+  if (!why && enter) {
+    // The window leaves this space, and a later toggle-off here would not find it to put its frame back.
+    int t = theater_find(g_theater, g_ntheater, g_sp[si].uuid);
+    if (t >= 0 && g_theater[t].wid == wi.wid) ended_theater = theater_off(si);
+  }
+  if (!why && !sls_window_ax_set_fullscreen(wi.pid, wi.wid, enter))
+    why = ended_theater ? "did not accept the change, Theater mode is off" : "did not accept the change";
+  logln("fullscreen: window %u %s", wi.wid, why ? why : enter ? "enters" : "leaves");
+  if (why) refuse_window(wi.wid, why, reply, rsz);
+  else snprintf(reply, rsz, "ok: window %u %s fullscreen", wi.wid, enter ? "enters" : "leaves");
 }
 
 static void cmd_status(char* reply, size_t rsz) {
@@ -696,6 +750,8 @@ void handle_command(int argc, char** argv, char* reply, size_t rsz) {
     cmd_pin(reply, rsz);
   else if (strcmp(argv[0], "theater") == 0)
     cmd_theater(reply, rsz);
+  else if (strcmp(argv[0], "fullscreen") == 0)
+    cmd_fullscreen(reply, rsz);
   else if (strcmp(argv[0], "repaint") == 0) {
     config_reload();
     full_resync("repaint");

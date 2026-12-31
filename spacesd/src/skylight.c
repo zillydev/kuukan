@@ -209,6 +209,37 @@ static bool ax_place(pid_t pid, uint32_t wid, CGPoint origin, const CGSize* sz, 
   return ok;
 }
 
+// Apple publishes no constant for it (yabai window.h:4).
+#define AX_FULLSCREEN CFSTR("AXFullScreen")
+
+enum ax_fullscreen sls_window_ax_fullscreen(pid_t pid, uint32_t wid) {
+  AXUIElementRef app, w = ax_copy_window(pid, wid, &app);
+  if (!w) return AX_FULLSCREEN_UNKNOWN;
+  Boolean settable = false;
+  AXError err = AXUIElementIsAttributeSettable(w, AX_FULLSCREEN, &settable);
+  enum ax_fullscreen state = AX_FULLSCREEN_UNKNOWN;
+  CFTypeRef v = NULL;
+  if (err != kAXErrorCannotComplete && (err != kAXErrorSuccess || !settable)) {
+    state = AX_FULLSCREEN_NONE;
+  } else if (err == kAXErrorSuccess && AXUIElementCopyAttributeValue(w, AX_FULLSCREEN, &v) == kAXErrorSuccess && v) {
+    state = v == kCFBooleanTrue ? AX_FULLSCREEN_ON : AX_FULLSCREEN_OFF;
+    CFRelease(v);
+  }
+  CFRelease(w);
+  CFRelease(app);
+  return state;
+}
+
+// As yabai does it (window_manager.c:2303), without its focus call and its waits for the animation.
+bool sls_window_ax_set_fullscreen(pid_t pid, uint32_t wid, bool on) {
+  AXUIElementRef app, w = ax_copy_window(pid, wid, &app);
+  if (!w) return false;
+  AXError err = AXUIElementSetAttributeValue(w, AX_FULLSCREEN, on ? kCFBooleanTrue : kCFBooleanFalse);
+  CFRelease(w);
+  CFRelease(app);
+  return err == kAXErrorSuccess;
+}
+
 uint32_t sls_ax_focused_window(pid_t pid) {
   if (pid <= 0 || !AXIsProcessTrusted()) return 0;
   AXUIElementRef app = AXUIElementCreateApplication(pid);

@@ -114,7 +114,7 @@ check_spacesd() {
     sleep 0.1
   done
   if grep -qE '\bax=0\b' <<<"$st"; then
-    echo "live: WARNING: spacesd does not have Accessibility permission (ax=0); pinned-app badges and full app activation are degraded, and alt+f, alt+h, alt+l, alt+c, Theater mode and moves to a smaller display cannot place windows." >&2
+    echo "live: WARNING: spacesd does not have Accessibility permission (ax=0); pinned-app badges and full app activation are degraded, and alt+f, alt+h, alt+l, alt+c, Theater mode and moves to a smaller display cannot place windows, and fn+f cannot toggle fullscreen." >&2
     echo "live: Run: $bin -m axprompt" >&2
     echo "live: Then enable spacesd in System Settings > Privacy & Security > Device Control and Data Access (Accessibility)." >&2
   fi

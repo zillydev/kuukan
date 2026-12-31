@@ -57,6 +57,11 @@ bool sls_window_ax_set_frame(pid_t pid, uint32_t wid, CGRect frame);
 bool sls_window_ax_resize(pid_t pid, uint32_t wid, CGRect frame);
 // Move only: safe while the window is still resizing, when writing back the size just read would freeze it half-way.
 bool sls_window_ax_set_origin(pid_t pid, uint32_t wid, CGPoint origin);
+// UNKNOWN: no answer for that window. NONE: it has no native fullscreen (Calculator).
+enum ax_fullscreen { AX_FULLSCREEN_UNKNOWN, AX_FULLSCREEN_NONE, AX_FULLSCREEN_OFF, AX_FULLSCREEN_ON };
+enum ax_fullscreen sls_window_ax_fullscreen(pid_t pid, uint32_t wid);
+// Returns before the Space animation ends. macOS may ignore a change that arrives during one.
+bool sls_window_ax_set_fullscreen(pid_t pid, uint32_t wid, bool on);
 // True if this process holds Accessibility permission.
 bool sls_ax_trusted(void);
 // Add this process to the Accessibility list and show the grant prompt.

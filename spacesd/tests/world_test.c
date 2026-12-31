@@ -266,7 +266,12 @@ static bool v_yabai_no_focused;
 static int v_frames_set, v_ax_fails;
 static bool v_fixed_size, v_rejects_size; // the app keeps its size: accepting a new one, or with an error
 static double v_max_h, v_min_w, v_row_h;  // it caps the height, has a least width, or rounds the height down to whole text rows
-static bool v_ax_untrusted;
+static bool v_ax_untrusted, v_ax_mute;     // no permission; an app that does not answer
+static bool v_no_fullscreen;               // Calculator
+static bool v_refuses_fullscreen;          // it can be set, but the app returns an error
+static uint32_t v_unknown_wid;             // yabai has no record of it
+static uint64_t v_home_sid;                // where the fullscreen window came from
+static CGRect v_home_frame;
 static CGRect v_shown;                    // what the window server still reports until v_shown_until
 static uint64_t v_lag_us, v_shown_until;
 CGError SLSGetWindowBounds(int cid, uint32_t wid, CGRect* f) {
@@ -306,12 +311,13 @@ bool yabai_query(char* out, size_t n, int argc, const char** argv) {
   if (!v_silent && argc >= 3 && strcmp(argv[1], "--windows") == 0) {
     if (argc >= 4) {
       uint32_t want = (uint32_t)strtoul(argv[3], NULL, 10);
+      if (want == v_unknown_wid) return false;
       for (int i = 0; i < v_nwin; i++) {
         if (v_win[i].wid == want) { snprintf(out, n, "%u", want); return true; }
       }
       return false;
     }
-    if (v_focused && !v_yabai_no_focused) { snprintf(out, n, "%u", v_focused); return true; }
+    if (v_focused && v_focused != v_unknown_wid && !v_yabai_no_focused) { snprintf(out, n, "%u", v_focused); return true; }
     return false;
   }
   if (v_silent || argc < 4 || strcmp(argv[1], "--spaces") != 0) return false;
@@ -503,6 +509,39 @@ bool sls_window_ax_set_origin(pid_t p, uint32_t w, CGPoint o) {
   v_frame.origin = o;
   return true;
 }
+enum ax_fullscreen sls_window_ax_fullscreen(pid_t p, uint32_t w) {
+  (void)p;
+  if (v_ax_untrusted || v_ax_mute) return AX_FULLSCREEN_UNKNOWN;
+  if (v_no_fullscreen) return AX_FULLSCREEN_NONE;
+  for (int i = 0; i < v_nwin; i++)
+    if (v_win[i].wid == w) return v_win[i].fullscreen ? AX_FULLSCREEN_ON : AX_FULLSCREEN_OFF;
+  return AX_FULLSCREEN_UNKNOWN;
+}
+// The window's new space comes right after its old one, and is gone again when it leaves.
+bool sls_window_ax_set_fullscreen(pid_t p, uint32_t wid, bool on) {
+  (void)p;
+  if (v_refuses_fullscreen || ax_refuses()) return false;
+  int w = 0;
+  while (v_win[w].wid != wid) w++;
+  assert(v_win[w].fullscreen != on);
+  v_win[w].fullscreen = on;
+  if (on) {
+    v_home_sid = v_win[w].sid;
+    v_home_frame = v_frame;
+    int home = v_at(v_home_sid);
+    uint64_t sid = v_insert(v_sp[home].display, "F", false);
+    v_sp[v_at(sid)].type = 4;
+    v_move(v_at(sid), home + 1);
+    v_win[w].sid = sid;
+    v_frame = CGRectMake(0, 0, 1500, 900);
+  } else {
+    v_remove(v_at(v_win[w].sid));
+    v_win[w].sid = v_home_sid;
+    v_frame = v_home_frame;
+  }
+  v_show(v_active = v_win[w].sid);
+  return true;
+}
 char* workspace_copy_app_name(pid_t p) { (void)p; return NULL; }
 bool workspace_activate_app(const char* n) { (void)n; return true; }
 pid_t workspace_pid_for_app(const char* n) { (void)n; return 0; }
@@ -571,7 +610,7 @@ static const char* run(int argc, const char* a, const char* b) {
 static void world(void) {
   for (int i = 0; i < v_ntimers; i++) Block_release(v_timers[i].block);
   v_ntimers = v_nsp = v_nwin = g_nnames = v_dock_crashes = v_destroys = 0;
-  g_npinned = v_pin_borders_live = v_pin_border_updates = 0;
+  g_ntheater = g_npinned = v_pin_borders_live = v_pin_border_updates = 0;
   v_pin_border_visible = false;
   v_now = v_seq = v_next_sid = v_untyped_sid = 0;
   v_fault.kind = F_NONE;
@@ -584,7 +623,8 @@ static void world(void) {
   v_frames_set = v_ax_fails = 0;
   v_fixed_size = v_rejects_size = false;
   v_max_h = v_min_w = v_row_h = 0;
-  v_ax_untrusted = false;
+  v_ax_untrusted = v_ax_mute = v_no_fullscreen = v_refuses_fullscreen = false;
+  v_unknown_wid = 0;
   v_lag_us = v_shown_until = 0;
   v_swapped = v_silent = false;
   v_hang_on[0] = v_late[0] = '\0';
@@ -1393,6 +1433,103 @@ static void test_snaps(void) {
   expect_frame("snap without a side", 300, 200, 500, 400);
   g_cfg.bar_height = 0;
   printf("ok    world: a window is snapped to a half, maximized and centred on its own display, or stays as it was\n");
+}
+
+static void test_fullscreen(void) {
+  const char* const ENTERS = "ok: window 1 enters fullscreen";
+  const char* const LEAVES = "ok: window 1 leaves fullscreen";
+  // Who names the focused window: yabai, Accessibility, or Accessibility for one yabai has no record of.
+  for (int d = 0; d < 2; d++) {
+    for (int by = 0; by < 3; by++) {
+      world();
+      if (d) v_win[0].sid = sid_of("a");
+      v_frame = CGRectMake(300, 200, 500, 400);
+      v_focused = by == 0 ? 1 : 0;
+      v_ax_focused = by == 0 ? 0 : 1;
+      v_unknown_wid = by == 2 ? 1 : 0;
+      for (int round = 0; round < 2; round++) {
+        uint64_t before = v_us;
+        expect("fullscreen on", run(1, "fullscreen", NULL), ENTERS);
+        expect("fullscreen on", order(), d ? "P A B C | a F b c" : "P A F B C | a b c");
+        expect("fullscreen on", space_of(1), "F");
+        expect("maximize in fullscreen", run(1, "maximize", NULL), "err: window is in native fullscreen");
+        expect("pin in fullscreen", run(1, "pin", NULL), "err: window is in native fullscreen");
+        expect("fullscreen off", run(1, "fullscreen", NULL), LEAVES);
+        expect("fullscreen off", order(), "P A B C | a b c");
+        expect("fullscreen off", space_of(1), d ? "a" : "A");
+        expect_frame("fullscreen off", 300, 200, 500, 400);
+        assert(v_us == before); // never waits for the animation
+        settle();
+      }
+    }
+  }
+
+  const char* const REFUSALS[] = {
+    "err: no focused window", "err: no focused window", "err: yabai is not answering",
+    "err: window 1 has no native fullscreen", "err: window 1 did not answer", "err: window 1 did not accept the change",
+    "err: window 1: no Accessibility permission, run spacesd -m axprompt",
+  };
+  for (int theater = 0; theater < 2; theater++) {
+    for (int r = 0; r < 7; r++) {
+      world();
+      v_focused = 1;
+      v_frame = CGRectMake(300, 200, 500, 400);
+      if (theater) assert(strncmp(run(1, "theater", NULL), "ok: theater on", 14) == 0);
+      if (r == 0) v_focused = 0;
+      if (r == 1) v_focused = 2; // on b, which is not on screen
+      if (r == 2) v_silent = true;
+      if (r == 3) v_no_fullscreen = true;
+      if (r == 4) v_ax_mute = true;
+      if (r == 5) v_refuses_fullscreen = true;
+      if (r == 6) v_ax_untrusted = true;
+      // Theater mode has to end before the app is asked, so only that refusal leaves it off.
+      bool ended = theater && r == 5;
+      expect("fullscreen refused", run(1, "fullscreen", NULL),
+             ended ? "err: window 1 did not accept the change, Theater mode is off" : REFUSALS[r]);
+      expect("fullscreen refused", order(), "P A B C | a b c");
+      assert(g_ntheater == (theater && !ended));
+      if (!theater || ended) expect_frame("fullscreen refused", 300, 200, 500, 400);
+    }
+  }
+
+  // Theater mode ends when its window goes fullscreen, and the frame from before it comes back.
+  world();
+  v_focused = 1;
+  v_frame = CGRectMake(300, 200, 500, 400);
+  expect("theater", run(1, "theater", NULL), "ok: theater on mc=2 wid=1");
+  assert(v_frame.size.width == 1500);
+  expect("theater to fullscreen", run(1, "fullscreen", NULL), ENTERS);
+  assert(g_ntheater == 0);
+  run_ms(2000); // the settle passes leave the window alone
+  expect("theater in fullscreen", run(1, "theater", NULL), "err: the space is in native fullscreen");
+  assert(g_ntheater == 0);
+  expect("fullscreen off after theater", run(1, "fullscreen", NULL), LEAVES);
+  expect_frame("fullscreen off after theater", 300, 200, 500, 400);
+
+  // Another window's Theater mode stays.
+  world();
+  add_win(3, "A");
+  v_focused = 1;
+  run(1, "theater", NULL);
+  v_focused = 3;
+  expect("fullscreen beside theater", run(1, "fullscreen", NULL), "ok: window 3 enters fullscreen");
+  assert(g_ntheater == 1 && g_theater[0].wid == 1);
+  expect("fullscreen beside theater", run(1, "fullscreen", NULL), "ok: window 3 leaves fullscreen");
+  expect("theater off", run(1, "theater", NULL), "ok: theater off mc=2");
+
+  // A pinned window stays pinned; one that got into fullscreen some other way can leave.
+  world();
+  v_focused = 1;
+  expect("pin", run(1, "pin", NULL), "ok: window 1 pinned");
+  expect("fullscreen when pinned", run(1, "fullscreen", NULL), "err: window 1 is pinned, unpin it first");
+  assert(v_win[0].above && v_win[0].sticky && g_npinned == 1 && v_pin_borders_live == 1);
+  expect("fullscreen when pinned", order(), "P A B C | a b c");
+  assert(sls_window_ax_set_fullscreen(100, 1, true));
+  expect("pinned leaves fullscreen", run(1, "fullscreen", NULL), LEAVES);
+  assert(v_win[0].above && v_win[0].sticky && g_npinned == 1 && v_pin_borders_live == 1);
+  expect("unpin", run(1, "pin", NULL), "ok: window 1 unpinned");
+
+  printf("ok    world: a window enters and leaves native fullscreen, unless pinned or unable, and Theater mode ends first\n");
 }
 
 static void test_names(void) {
@@ -2480,6 +2617,7 @@ int main(void) {
   test_spare();
   test_frames();
   test_snaps();
+  test_fullscreen();
   test_names();
   test_pin();
   test_latency();

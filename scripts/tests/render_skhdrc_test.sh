@@ -34,6 +34,7 @@ maximize|maximize
 snap_left|snap left
 snap_right|snap right
 center|center
+fullscreen|fullscreen
 theater|theater
 pin|pin
 move_space_left|move left

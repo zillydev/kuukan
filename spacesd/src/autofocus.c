@@ -46,6 +46,15 @@ static bool front_has_window_on(uint64_t sid, pid_t front) {
   return autofocus_has_front_window(z, nz, front, g_departing, g_ndeparting);
 }
 
+// A window entering native fullscreen is on no space's list until it arrives, so it looks closed. Its new space is
+// listed already, and only then does a fullscreen space have no window.
+static bool window_entering_fullscreen(void) {
+  if (!rebuild_spaces() || !rebuild_windows()) return false;
+  for (int i = 0; i < g_nsp; i++)
+    if (g_sp[i].fullscreen && !g_sp[i].visible && win_on_sid(g_sp[i].sid) == 0) return true;
+  return false;
+}
+
 // Freshly launched apps reject AX subscriptions (kAXErrorCannotComplete) until their AX server starts.
 static void watch_with_retry(pid_t pid, uint64_t wgen, int attempt) {
   static const int backoff_ms[] = {150, 300, 600, 1200};
@@ -87,7 +96,7 @@ static void autofocus_settle(uint64_t seq) {
   if (!autofocus_should_focus_on_settle(&g_af, seq, sid, front, self_pid,
                                         alive, busy, has, g_gen, g_app_gen))
     return;
-  if (!sls_ax_trusted()) return;
+  if (!sls_ax_trusted() || window_entering_fullscreen()) return;
   struct zwin cands[16];
   int nc = autofocus_pick_candidates(z, nz, front, self_pid,
                                      g_departing, g_ndeparting, cands, 16);
