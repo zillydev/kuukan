@@ -35,6 +35,7 @@ static struct vwin v_win[32];
 static int v_nwin;
 static uint64_t v_next_sid, v_active;
 static int v_dock_crashes, v_destroys;
+#define EVERY_WID UINT32_MAX
 static uint32_t v_stuck_wid;
 #define MAX_SIDS 1024
 static bool v_may_mirror[MAX_SIDS]; // by sid: made as a mirror, or on display 2 at some time
@@ -216,10 +217,11 @@ int SLSSpaceGetType(int cid, uint64_t sid) {
 
 static uint32_t v_iter[32];
 static uint64_t v_iter_tags[32];
-static int v_niter, v_iter_at;
+static int v_niter, v_iter_at, v_window_lists;
 static uint64_t v_iter_sid;
 CFArrayRef SLSCopyWindowsWithOptionsAndTags(int cid, uint32_t owner, CFArrayRef spaces, uint32_t options, uint64_t* set, uint64_t* clear) {
   (void)cid; (void)owner; (void)options; (void)set; (void)clear;
+  v_window_lists++;
   uint64_t sid = 0;
   CFNumberGetValue(CFArrayGetValueAtIndex(spaces, 0), kCFNumberSInt64Type, &sid);
   if (sid == v_fault.sid && wrong(F_NO_WINDOWS)) return NULL;
@@ -289,7 +291,7 @@ static void move_win(uint32_t wid, uint64_t sid) {
   for (int w = 0; w < v_nwin; w++) {
     if (v_win[w].wid != wid || v_win[w].sid == sid || v_at(sid) < 0) continue;
     if (v_judge_window) v_judge_window(wid, v_win[w].sid, sid);
-    if (wid != v_stuck_wid) v_win[w].sid = sid;
+    if (wid != v_stuck_wid && v_stuck_wid != EVERY_WID) v_win[w].sid = sid;
   }
 }
 bool yabai_sa_window_to_space(uint64_t sid, uint32_t wid) { move_win(wid, sid); return true; }
@@ -1512,7 +1514,7 @@ static void test_failed_scan(void) {
   printf("ok    world: a failed window scan keeps the last good snapshot, and an empty one clears it\n");
 }
 
-static int v_gone_by_replug;
+static int v_gone_by_replug, v_window_lists_by_replug;
 static void display_is_back(void) {
   v_ndisp = 2;
   const char* mirrors[] = {"a", "b", "c"};
@@ -1525,26 +1527,64 @@ static void display_is_back(void) {
   }
   v_insert(2, "blank", true);
   v_gone_by_replug = v_destroys;
+  v_window_lists_by_replug = v_window_lists;
   on_display_reconfig(2, 0, NULL);
 }
+// Every check that a mirror is spare lists windows, and leaving the screen does not.
+static void judge_replug(int i) {
+  if (v_sp[i].display == 2 && v_window_lists != v_window_lists_by_replug)
+    expect("removed after a check that saw the display back", v_sp[i].uuid, "");
+}
 
-// Plugged in again while its mirrors are being removed: the one that is on its way out may go, the others stay.
+// Plugged in again while its mirrors are being removed, by the first pass or by the delayed second one: the one that is
+// already leaving the screen may go, the others stay.
 static void test_replug_midway(void) {
-  for (int after = 1; after < 40; after++) {
-    world();
-    v_ndisp = 1;
-    for (int i = 0; i < v_nsp; i++) { v_sp[i].display = 1; v_sp[i].visible = i == 1; }
-    on_display_reconfig(2, 0, NULL);
-    run_ms(1400);
-    after_reads(after, display_is_back);
-    run_ms(200);
-    if (v_reads_left >= 0) break;
-    assert(v_destroys <= v_gone_by_replug + 1);
-    run_ms(60000);
-    int mirrors, workspaces = count_workspaces(g_sp, g_nsp, &mirrors);
-    assert(workspaces == 3 && mirrors >= 3 && strcmp(space_of(1), "A") == 0); // the blank space stays, unless it is needed
+  for (int retry = 0; retry < 2; retry++) {
+    int after = 1;
+    for (;; after++) {
+      world();
+      add_win(3, "a");
+      add_win(4, "c");
+      if (retry) v_stuck_wid = EVERY_WID;
+      unplug_for(retry ? 3900 : 1400);
+      assert(v_destroys == 0);
+      v_stuck_wid = 0;
+      after_reads(after, display_is_back);
+      v_judge = judge_replug;
+      run_ms(200);
+      v_judge = NULL;
+      if (v_reads_left >= 0) break;
+      assert(v_destroys <= v_gone_by_replug + 1);
+      run_ms(60000);
+      int mirrors, workspaces = count_workspaces(g_sp, g_nsp, &mirrors);
+      assert(workspaces == 3 && mirrors >= 3 && strcmp(space_of(1), "A") == 0); // the blank space stays, unless it is needed
+      const char* const homes[] = {"bB", "aA", "cC"}; // windows 2, 3 and 4
+      for (uint32_t w = 0; w < 3; w++) assert(strlen(space_of(w + 2)) == 1 && strchr(homes[w], space_of(w + 2)[0]));
+    }
+    assert(v_destroys == 3 && after > 20); // the last round had no replug, and the others covered the whole pass
   }
   printf("ok    world: a display that is back early keeps its mirrors\n");
+}
+
+// Window 2 cannot leave b at first, and b gets a name before the second pass, which a's absence brings about.
+static void test_named_before_retry(void) {
+  for (int late = 0; late < 2; late++) {
+    world();
+    v_remove(v_named("a"));
+    v_stuck_wid = 2;
+    unplug_for(2000);
+    expect("stuck on its mirror", space_of(2), "b");
+    v_stuck_wid = 0;
+    v_show(v_active = sid_of("b"));
+    if (late) names_set("b", "notes"); // as from a names file that could not be read before
+    else assert(strncmp(run(2, "rename", "notes"), "ok", 2) == 0);
+    expect("record before the second pass", saved(g_pairs_path), late ? "a A\nb B\n" : "a A\n");
+    run_ms(20000);
+    expect("on a mirror that got a name", space_of(2), "b");
+    expect("record after the second pass", saved(g_pairs_path), "a A\n");
+    expect("a mirror that got a name", order(), "P A B C b");
+  }
+  printf("ok    world: a leftover mirror the user names keeps its windows\n");
 }
 
 // The space spacesd should pair with v_sp[i], counted on the desktop as it is.
@@ -2084,6 +2124,7 @@ int main(void) {
   test_window_snapshot();
   test_failed_scan();
   test_replug_midway();
+  test_named_before_retry();
   test_move();
   test_create();
   test_destroy();

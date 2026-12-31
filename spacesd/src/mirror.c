@@ -94,11 +94,19 @@ int mirror_on_record(int p) {
   return g_ndisplays < 2 ? -1 : recorded_mirror(g_sp, g_nsp, pairs, load_pairs(pairs), p);
 }
 
+// Its windows stay with a mirror that has become a workspace, so a later pass must not take them to the old one.
+static void forget_windows_of(const char* mirror) {
+  for (int k = 0; k < g_nmwins; k++)
+    if (strcmp(g_mwins[k].mirror, mirror) == 0) g_mwins[k--] = g_mwins[--g_nmwins];
+}
+
 void mirrors_forget_named(void) {
   struct space_pair pairs[MAX_SPACES];
   int n = load_pairs(pairs), kept = 0;
-  for (int k = 0; k < n; k++)
-    if (!name_for_uuid(pairs[k].mirror)) pairs[kept++] = pairs[k];
+  for (int k = 0; k < n; k++) {
+    if (name_for_uuid(pairs[k].mirror)) forget_windows_of(pairs[k].mirror);
+    else pairs[kept++] = pairs[k];
+  }
   if (kept < n) write_pairs(pairs, kept);
 }
 
@@ -561,7 +569,7 @@ void mirror_disconnect(void) {
     full_resync("disconnect");
     return;
   }
-  bool unplugged = g_prev_ndisp >= 2 && g_ndisplays < 2; // before the list is read again, as the display may be back
+  bool unplugged = g_ndisplays < 2; // before the list is read again, as the display may be back
   log_layout("disc-before");
   char err[128] = "";
   int destroyed = 0, deferred = 0, nkeep = 0;
@@ -576,6 +584,7 @@ void mirror_disconnect(void) {
     }
     if (name_for_uuid(m)) {
       logln("mirror disconnect: %.8s has a name, keeping it as a workspace", m);
+      forget_windows_of(m);
       continue;
     }
     for (int pass = 0; pass < 6; pass++) {
@@ -596,6 +605,10 @@ void mirror_disconnect(void) {
     int mi = sp_by_uuid(m);
     if (mi >= 0) mi = spare_space(g_sp[mi].sid, err, sizeof(err));
     else snprintf(err, sizeof(err), "not listed");
+    if (mi >= 0 && unplugged && g_ndisplays >= 2) {
+      snprintf(err, sizeof(err), "kept: the second display is back");
+      mi = -1;
+    }
     if (mi < 0) {
       logln("mirror disconnect: %.8s %s, deferring", m, err);
       deferred++;
