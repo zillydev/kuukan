@@ -3,10 +3,11 @@ FRAMEWORKS = -framework CoreFoundation -framework CoreGraphics -framework AppKit
              -F/System/Library/PrivateFrameworks -framework SkyLight
 C_SRC = src/spacesd.c src/model.c src/state.c src/render.c src/mirror.c src/actions.c \
         src/autofocus.c src/skylight.c src/bar.c src/yabai_ipc.c src/ccm.c src/papp.c \
-        src/config.c src/reload.c src/proc.c src/file.c
+        src/config.c src/reload.c src/proc.c src/file.c src/control.c
 TEST_SRC = tests/test.c src/model.c src/bar.c src/yabai_ipc.c src/ccm.c src/papp.c src/config.c src/proc.c src/file.c
 REPLAY_SRC = tests/replay_test.c src/mirror.c src/render.c src/autofocus.c src/model.c src/ccm.c src/papp.c src/config.c src/reload.c src/file.c
 WORLD_SRC = tests/world_test.c src/state.c src/actions.c src/mirror.c src/model.c src/file.c
+CONTROL_SRC = tests/control_test.c src/control.c src/model.c src/yabai_ipc.c
 
 # A certificate-signed binary keeps its Accessibility grant across rebuilds; an ad-hoc one is keyed
 # by content hash. scripts/setup-codesign.sh creates the cert once.
@@ -38,7 +39,7 @@ check:
 TEST_CFLAGS = $(CFLAGS) -g -fsanitize=address,undefined -fno-omit-frame-pointer
 
 # world_test links no SkyLight, so a window-server call its fake world lacks fails to link instead of reaching the desktop.
-test: check $(TEST_SRC) $(REPLAY_SRC) $(WORLD_SRC)
+test: check $(TEST_SRC) $(REPLAY_SRC) $(WORLD_SRC) $(CONTROL_SRC)
 	@mkdir -p bin
 	clang $(TEST_CFLAGS) $(TEST_SRC) -o bin/test
 	./bin/test
@@ -46,6 +47,8 @@ test: check $(TEST_SRC) $(REPLAY_SRC) $(WORLD_SRC)
 	./bin/replay_test
 	clang $(TEST_CFLAGS) -Dusleep=test_usleep $(WORLD_SRC) -o bin/world_test -framework CoreFoundation -framework CoreGraphics
 	./bin/world_test
+	clang $(TEST_CFLAGS) -Dclock_gettime_nsec_np=test_clock $(CONTROL_SRC) -o bin/control_test -framework CoreFoundation
+	./bin/control_test
 
 clean:
 	rm -rf bin

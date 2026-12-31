@@ -104,7 +104,7 @@ render() {
   [[ -n "$maximize" ]] && printf '%s : %s -m maximize\n' "$maximize" "$SPACESD"
   [[ -n "$theater" ]] && printf '%s : %s -m theater\n' "$theater" "$SPACESD"
   [[ -n "$pin" ]] && printf '%s : %s -m pin\n' "$pin" "$SPACESD"
-  [[ -n "$send_pinned" ]] && printf '%s : %s -m send 1 || %s -m focus 1\n' "$send_pinned" "$SPACESD" "$SPACESD"
+  [[ -n "$send_pinned" ]] && printf '%s : %s -m send 1 || [ $? -eq 75 ] || %s -m focus 1\n' "$send_pinned" "$SPACESD" "$SPACESD"
   [[ -n "$move_left" ]] && printf '%s : %s -m move left\n' "$move_left" "$SPACESD"
   [[ -n "$move_right" ]] && printf '%s : %s -m move right\n' "$move_right" "$SPACESD"
   [[ -n "$create_sp" ]] && printf '%s : %s/create_prompt.sh\n' "$create_sp" "$PROMPTS"

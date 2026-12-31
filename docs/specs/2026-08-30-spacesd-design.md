@@ -78,7 +78,7 @@ Renders are **diffed**: spacesd keeps the last-pushed value per item property an
 
 ## 7. Actions and control protocol
 
-Control socket `~/.config/spacesd/sock` (unix stream, same length-prefixed framing as yabai). The same binary is the client: `spacesd -m <cmd…>`. One request per connection; requests over 4096 bytes are rejected.
+Control socket `~/.config/spacesd/sock` (unix stream, same length-prefixed framing as yabai). The same binary is the client: `spacesd -m <cmd…>`. One request per connection; requests over 4096 bytes are rejected. Requests are read on their own queue and run in order on the main queue; a hotkey command that arrived over 1 s into a command that had not finished, or waited over 1 s with no command starting, is answered `err: dropped, …` instead of run (§9). Once 8 requests wait, further hotkeys are dropped too; `repaint`, `status` and `version` are always admitted. The client exits 75 (`EX_TEMPFAIL`) for a dropped request and 1 for any other error.
 
 - `focus wN` / `focus I` — focus workspace `N` (the number on the bar, refused when display 1 has fewer) or the space with Mission Control index `I` on any display, and its pair; switch the near display first, then the far one (§8). skhd's `alt-N` passes `wN`; the space items' click scripts pass `I`, so an item on display 2 works.
 - `send wN` / `send I` — move the focused window to that space's primary, or to its mirror when the window is already on the primary. When that crosses displays, move and shrink the window into the area under the bar if it does not fit. skhd's `shift-alt-N`, and `shift-alt-g` for the pinned space.
@@ -104,7 +104,7 @@ Acceptance (gate G5): 20 single switches → 100 % land + sync; 10 rapid double-
 
 - **launchd:** `launchd/dev.zilly.spacesd.plist.in` (rendered by `make install` / `scripts/live.sh` with the checkout's `spacesd/bin/spacesd` path), `RunAtLoad` + `KeepAlive`, `ThrottleInterval 5`, logs to `/tmp/spacesd.{out,err}.log`. Crash ⇒ restart ⇒ rebuild from SLS ⇒ full repaint. A changed plist needs `bootout`/`bootstrap`; `kickstart -k` does not re-read it.
 - **SketchyBar restart/reload:** send failure flips bar-down + backoff; sketchybarrc's last line calls `repaint`. Both paths are idempotent.
-- **yabai hang:** a yabai that accepts a command and does not answer costs the main queue one 5 s query timeout per action, and every other yabai-socket call in the next 2 s fails at once. yabai runs a command even after its sender gave up, so each command follows a query that a hung yabai fails, and commands themselves get 15 s. Between actions the highlight and badges keep working.
+- **yabai hang:** a yabai that accepts a command and does not answer costs the main queue one 5 s query timeout per action, and every other yabai-socket call in the next 2 s fails at once. yabai runs a command even after its sender gave up, so each command follows a query that a hung yabai fails, and commands themselves get 15 s. Between actions the highlight and badges keep working. Hotkeys pressed once an action has hung for over 1 s, or left waiting that long, are dropped, not run late on whatever workspace is current by then; `repaint` and `status` still run.
 - **yabai restart:** observation is unaffected (SLS). yabai-socket actions fail visibly and are not queued; SA actions wait up to 2 s for the SA socket.
 - **Display changes:** reconfiguration callbacks are debounced 1.5 s trailing and sequence-gated, so a plug-then-power-on flap (connect → remove → connect within ~10 s) is one decision, taken only on two lists that agree; a 2→2 event re-runs an idempotent connect. On disconnect, every mirror is drained onto its primary and destroyed only once confirmed empty, else deferred. An unplug ends a connect that is still running. `sweep_orphan_mirrors` destroys an empty, unnamed, surplus D2 space only if the pair file records it as the mirror of a workspace that has been missing for 2 s, never during a connect or reconfiguration. If recorded mirrors are on display 1 and their primaries on display 2, the displays traded places and a connect changes nothing.
 - **Sleep/wake:** full rebuild + repaint on `DidWake`.
@@ -115,7 +115,8 @@ Acceptance (gate G5): 20 single switches → 100 % land + sync; 10 rapid double-
 
 ```
 spacesd/
-  src/spacesd.c        entry point, control server+client, event plumbing
+  src/spacesd.c        entry point, event plumbing
+  src/control.c/.h     control socket server (reads requests off the main queue, drops stale ones) and client
   src/model.c/.h       pure data structures, pairing, formatting, neighbor selection
   src/state.c/.h       live SLS/yabai state tables, names persistence, Dock badge refresh
   src/render.c/.h      diffed space-item rendering and pinned-app badge poller
@@ -136,6 +137,7 @@ spacesd/
   vendor/jsmn.h
   tests/test.c         unit & config/JSON contract tests (ASan+UBSan, make test)
   tests/replay_test.c  virtual-clock mirror.c, render.c & autofocus.c replay tests (ASan+UBSan, make test)
+  tests/control_test.c control socket tests with a hung command and a virtual clock (ASan+UBSan, make test)
   scripts/             create/rename prompts, setup-codesign.sh
   launchd/dev.zilly.spacesd.plist.in
   makefile             clang -std=c99 -O2 -Wall -Wextra -Werror; signs with spacesd-selfsign when present

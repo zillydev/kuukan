@@ -387,6 +387,26 @@ static void test_model(void) {
   char* a_extra[] = {"spacesd", "--shadow", "extra"};
   assert(parse_cli_args(3, a_extra, &shadow) == CLI_ERR);
 
+  // Hotkeys act on what was on screen at the press; a bar that reloads during a hang still needs its repaint.
+  const char* hotkeys[] = {"focus", "send", "app", "create", "destroy", "move", "rename", "maximize", "theater", "pin"};
+  for (size_t i = 0; i < sizeof(hotkeys) / sizeof(*hotkeys); i++) assert(command_expires(hotkeys[i]));
+  assert(!command_expires("repaint") && !command_expires("status") && !command_expires("version"));
+
+  // Staleness: the wait counts from the arrival or from the last command's start, whichever is later.
+  assert(!request_is_stale(5000, 0, 0, 0, 5000));
+  assert(!request_is_stale(5000, 0, 0, 0, 5000 + STALE_MS) && request_is_stale(5000, 0, 0, 0, 5001 + STALE_MS));
+  assert(request_is_stale(5000, 4900, 0, 0, 10000));
+  assert(!request_is_stale(5000, 7000, 0, 0, 7500));
+  assert(request_is_stale(5000, 7000, 0, 0, 7001 + STALE_MS));
+
+  // A stall from 100 s to 115 s: presses late in it have waited under a second, but were still made blind.
+  assert(request_is_stale(114200, 100000, 100000, 115000, 115000));
+  assert(request_is_stale(114300, 100000, 100000, 115000, 115000));
+  assert(!request_is_stale(115000, 100000, 100000, 115000, 115000));
+  // Type-ahead within a command's first second is kept.
+  assert(!request_is_stale(100800, 100000, 100000, 101500, 101500));
+  assert(!request_is_stale(100000 + STALE_MS, 100000, 100000, 101500, 101500));
+
   // Theater geometry: usable area below bar and aspect-ratio-clamped centering.
   struct rect disp = {0.0, 0.0, 1512.0, 982.0};
   struct rect u = display_usable_rect(disp, 39);

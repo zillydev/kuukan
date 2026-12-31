@@ -291,6 +291,17 @@ enum cli_mode parse_cli_args(int argc, char* const* argv, bool* shadow) {
   return CLI_ERR;
 }
 
+bool command_expires(const char* name) {
+  return strcmp(name, "repaint") != 0 && strcmp(name, "status") != 0 && strcmp(name, "version") != 0;
+}
+
+bool request_is_stale(uint64_t received_ms, uint64_t last_start_ms, uint64_t stall_start_ms, uint64_t stall_end_ms,
+                      uint64_t now_ms) {
+  if (received_ms > stall_start_ms + STALE_MS && received_ms < stall_end_ms) return true;
+  uint64_t since = received_ms > last_start_ms ? received_ms : last_start_ms;
+  return now_ms > since + STALE_MS;
+}
+
 struct rect display_usable_rect(struct rect disp, int bar_height) {
   double bh = bar_height > 0 ? (double)bar_height : 0.0;
   double h = disp.h - bh;

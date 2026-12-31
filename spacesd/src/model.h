@@ -147,6 +147,14 @@ int pick_destroy_neighbor(const struct sp* sp, int nsp, int p);
 struct destroy_plan plan_destroy(const struct sp* sp, int nsp, int p, int mirror);
 enum cli_mode parse_cli_args(int argc, char* const* argv, bool* shadow);
 
+#define STALE_MS 1000 // a healthy command takes up to about 500 ms, a hung yabai at least 5 s
+// False for the commands that do not depend on what was on screen when they were sent.
+bool command_expires(const char* name);
+// True if a request arrived over STALE_MS into the last stall (a command that took longer than that; zeros for none),
+// or waited over STALE_MS with no command starting. Waiting for earlier presses that each ran is fine.
+bool request_is_stale(uint64_t received_ms, uint64_t last_start_ms, uint64_t stall_start_ms, uint64_t stall_end_ms,
+                      uint64_t now_ms);
+
 struct rect display_usable_rect(struct rect disp, int bar_height);
 // win moved and, only where it is larger, shrunk to lie within area.
 struct rect fit_rect(struct rect area, struct rect win);
