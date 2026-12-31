@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The bar loads in the agent VM with its widgets drawn and spacesd painting the space strip.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 for item in clock cpu_percent ram_percent volume app.Slack app.Discord app.Beeper theme okiro todo.work todo.personal media.anchor; do
   out="$(scripts/ui bar --query "$item")"

@@ -3,7 +3,7 @@
 # throwaway folder.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd -P)"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 bad=0

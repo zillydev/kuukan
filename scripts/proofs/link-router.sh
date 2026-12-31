@@ -3,7 +3,7 @@
 # with no Edge window get a new window there, a Space with one gets a tab in it, also when another Space's Edge
 # window was focused more recently. No link switches Spaces: a yabai space_changed signal records any switch.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 # The user's two steps. System Settings asks to confirm a new default browser, which the VM cannot answer, so
 # LaunchServices' handler list is written as that confirmation would write it.

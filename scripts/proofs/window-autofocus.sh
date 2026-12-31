@@ -4,7 +4,7 @@
 # normal window on that Space without switching Spaces, ignoring minimized windows and Theater
 # backdrops.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 scripts/ui run 'while [ "$(yabai -m query --spaces | jq length)" -lt 3 ]; do yabai -m space --create || exit 1; done'
 scripts/ui key alt+1

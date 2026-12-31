@@ -2,7 +2,7 @@
 # alt+1 / alt+2 go through the guest's skhd to spacesd, which focuses the space via yabai's scripting
 # addition, and alt+g goes to the pinned space: the whole hotkey path on a real Dock.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 on() { scripts/ui until "test \"\$(yabai -m query --spaces --space | jq .index)\" = $1" || { echo "$2: not on space $1"; exit 1; }; }
 

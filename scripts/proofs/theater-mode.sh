@@ -3,7 +3,7 @@
 # per-Space black click-absorbing backdrop behind all windows, hiding non-essential bar widgets
 # until manually toggled off.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 win() { scripts/ui run "yabai -m query --windows | jq -rc '.[] | select(.app == \"$1\") | $2'"; }
 wait_theater() { scripts/ui until "out=\$(~/.config/kuukan/spacesd/bin/spacesd -m status) && grep -q -- 'theater=$1' <<<\"\$out\""; }

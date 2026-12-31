@@ -4,7 +4,7 @@
 set -euo pipefail
 
 rendered="${1:?usage: check-skhd-link.sh RENDERED_SKHDRC [CHECKOUT]}"
-checkout="${2:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
+checkout="${2:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)}"
 dir="$HOME/.config/skhd"
 loaded="$dir/skhdrc"
 # The link is right even before the first render creates its target.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A pinned app's hotkey brings its window on space 1 forward from another space.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 scripts/ui run 'cat >~/.config/kuukan/config.json <<'\''EOF'\''
 {

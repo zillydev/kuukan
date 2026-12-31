@@ -2,7 +2,7 @@
 # spacesd/scripts/setup-codesign.sh with a stand-in `security`, so no keychain is touched.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd -P)"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 bad=0

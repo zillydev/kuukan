@@ -3,7 +3,7 @@
 # sticky), keeps it above even when another window takes focus, and pressing it again on another
 # Space unpins it onto that Space without re-clicking.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 win() { scripts/ui run "yabai -m query --windows | jq -rc '.[] | select(.app == \"$1\") | {id, space, \"sub-layer\", \"is-sticky\", \"has-focus\", \"is-visible\", frame}'" || true; }
 

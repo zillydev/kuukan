@@ -2,7 +2,7 @@
 # A named space is created, moved left and right with shift+alt+h/l (its name travels with it) and
 # destroyed with alt+w. The name dialogs of alt+n/alt+r are out of the VM's reach; create is what they run.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 count() { scripts/ui run 'yabai -m query --spaces | jq length'; }
 on() { scripts/ui until "test \"\$(yabai -m query --spaces --space | jq .index)\" = $1" || { echo "$2: not on space $1"; exit 1; }; }

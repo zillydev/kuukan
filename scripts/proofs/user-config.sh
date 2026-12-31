@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # User config (~/.config/kuukan/config.json) overrides bar widgets, pinned apps, space colours, and hotkeys.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 scripts/ui run 'cat >~/.config/kuukan/config.json <<'\''EOF'\''
 {

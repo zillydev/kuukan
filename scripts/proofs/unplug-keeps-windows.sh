@@ -2,7 +2,7 @@
 # Unplugging the second display folds a mirror's window onto its own space, and leaves a window that was dragged off the
 # mirror, or moved off it by a program, where it was put.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 LOG='tr -d "\0" <~/agent-logs/spacesd.log'
 WINDOW='yabai -m query --windows | jq "first(.[] | select(.app == \"TextEdit\"))"'

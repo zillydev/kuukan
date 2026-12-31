@@ -2,7 +2,7 @@
 # alt+f stretches the focused window from under the bar to the bottom of the screen, keeping its
 # column, and shift+alt+2 sends it to the second general space. Calculator, which has a fixed size, stays put.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 win() { scripts/ui run "yabai -m query --windows | jq -rc '.[] | select(.app == \"${2:-TextEdit}\") | $1'"; }
 

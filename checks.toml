@@ -16,6 +16,24 @@ A proof that sleeps passes or fails by timing, and the next proof copies it. Wai
 """
 
 [[rule]]
+id = "proof-checkout-from-cwd"
+pattern = '\bgit\s+rev-parse\b.*--show-toplevel'
+include = ["scripts/proofs/*.sh"]
+message = """
+A proof finds its checkout from its own path, not the caller's directory, which may be another checkout or none:
+`cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."`.
+"""
+
+[[rule]]
+id = "cdpath-script-dir"
+pattern = '\bcd\s+(?:-\S+\s+)*"?\$\(dirname\s+(?:--\s+)?"?\$(?:0|\{?BASH_SOURCE)'
+include = ["scripts/*.sh", "scripts/tests/*.sh", "scripts/proofs/*.sh", "scripts/ui", "scripts/prove"]
+message = """
+cd looks a relative path up in CDPATH, so it may print the directory or enter another one. Make the path absolute:
+`cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"`.
+"""
+
+[[rule]]
 id = "swift-sleeps"
 pattern = '\b(?:Thread\.sleep|usleep|sleep|Task\.sleep|asyncAfter)\b'
 include = ["**/*.swift"]

@@ -2,7 +2,7 @@
 # A native fullscreen window's space sits between the workspaces: it gets no number, and with a second display every
 # workspace keeps its mirror while the window is fullscreen on either display and after it leaves.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 state() { scripts/ui run 'yabai -m query --spaces | jq -c ".[] | [.index,.display,.\"is-native-fullscreen\",.uuid]"; cat ~/.config/spacesd/mirrors; ~/.config/kuukan/spacesd/bin/spacesd -m status'; }
 # spaces DISPLAYS FULLSCREEN: the display of each space in order, and the index of the fullscreen one (null for none).

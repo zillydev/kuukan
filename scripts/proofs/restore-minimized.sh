@@ -2,7 +2,7 @@
 # A window restored from minimized counts as on screen: closing its app's other window keeps focus on the app instead
 # of auto-focusing another app's window.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 windows() { scripts/ui run 'yabai -m query --windows | jq -c ".[] | {id,app,space,focus:.\"has-focus\",min:.\"is-minimized\"}"'; }
 until_window() { # id, jq condition on it, what to say when it never holds

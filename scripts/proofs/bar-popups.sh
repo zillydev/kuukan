@@ -2,7 +2,7 @@
 # Clicking a todo widget opens its popup with the fixture checklist's open items and none of the done
 # ones, tasks of any length and script stay inside the popup, and clicking the clock opens this month's calendar.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 open_popup() {
   scripts/ui bar-click "$1"

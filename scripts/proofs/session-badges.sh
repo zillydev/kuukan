@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # session-status.json waiting/unread/running/background states and multi-state stacking update space items via kqueue.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 cleanup() {
   scripts/ui run 'rm -f ~/.config/claude-code-manager/session-status.json ~/.config/claude-code-manager/session-status.json.tmp /tmp/ccm-badge-*.txt' >/dev/null 2>&1 || true

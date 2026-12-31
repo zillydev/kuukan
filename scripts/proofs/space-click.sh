@@ -2,7 +2,7 @@
 # Clicking a space item on the bar focuses that space, and the highlight follows: the pointer path
 # through sketchybar's click script to spacesd.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 on() { scripts/ui until "test \"\$(yabai -m query --spaces --space | jq .index)\" = $1" || { echo "$2: not on space $1"; exit 1; }; }
 colour() { scripts/ui run "sketchybar --query space.$1 | jq -r .geometry.background.color"; }

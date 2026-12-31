@@ -2,7 +2,7 @@
 # With an ultrawide second display attached, its space mirrors space 2, and shift+alt+1 or shift+alt+g shrinks a window
 # too large for the primary display. Edge, because AppKit apps restore their last frame there, which hides a bad send.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
 
 EDGE='yabai -m query --windows | jq -e --argjson d "$(yabai -m query --displays --display 1 | jq .frame)" "any(.[]; .app == \"Microsoft Edge\" and'
 edge() { scripts/ui run 'yabai -m query --windows | jq -c ".[] | select(.app == \"Microsoft Edge\") | {space, display, frame}"'; }

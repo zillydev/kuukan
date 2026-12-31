@@ -105,6 +105,7 @@ test: lint build build/spacelink-test
 	scripts/tests/okiro_test.sh
 	scripts/tests/todo_test.sh
 	scripts/tests/prove_test.sh
+	scripts/tests/proof_roots_test.sh
 	scripts/tests/audio_volume_test.sh
 	$(MAKE) -C spacesd test
 	scripts/tests/render_skhdrc_test.sh

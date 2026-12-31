@@ -108,6 +108,27 @@ class CheckTest(unittest.TestCase):
         self.write("scripts/proofs/a.sh", 'out="$(foo)"\ngrep -q bar <<<"$out"\n')
         self.assertEqual(self.run_check().returncode, 0)
 
+    def test_kuukan_script_roots(self) -> None:
+        good = 'cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."\n'
+        self.use_repo_rule("proof-checkout-from-cwd")
+        self.write("scripts/proofs/a.sh", '# git rev-parse --show-toplevel\ncd "$(git rev-parse --show-toplevel)"\n')
+        out = self.run_check()
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("scripts/proofs/a.sh:2", out.stdout)
+        self.write("scripts/proofs/a.sh", good + 'top="$(git -C "$dir" rev-parse --show-toplevel)"\n')
+        self.assertEqual(self.run_check().returncode, 0)
+
+        self.use_repo_rule("cdpath-script-dir")
+        for bad in ('ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"\n', 'cd "$(dirname "${BASH_SOURCE[0]}")/.."\n'):
+            for name in ("scripts/a.sh", "scripts/tests/a.sh"):
+                with self.subTest(name=name, bad=bad):
+                    self.write(name, bad)
+                    out = self.run_check()
+                    self.assertEqual(out.returncode, 1)
+                    self.assertIn(f"{name}:1", out.stdout)
+                    self.write(name, good)
+                    self.assertEqual(self.run_check().returncode, 0)
+
     def test_kuukan_spacesd_and_bar_invariants(self) -> None:
         self.use_repo_rule("c-no-cfrunlooprun")
         self.write("spacesd/src/main.c", "// CFRunLoopRun() is wrong\nCFRunLoopRun();\n")
