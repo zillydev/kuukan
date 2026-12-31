@@ -10,7 +10,8 @@ This is the outer loop on top of the project's harness: use the app the way its 
 ## Before you start
 
 - The harness is in the project's `AGENTS.md` (definition of done): a hidden agent copy and its driver (`scripts/agent-app.sh` and `scripts/ui` on the Tauri kit). With no hidden copy, stop and say so. Never explore in a window the user sees or on their data.
-- Explore `main` as it is in a fresh workspace worktree (`ccm repo add kuukan`, or `git worktree add --detach <temp-dir> main` in a standalone checkout), and start that worktree's own agent copy. Other sessions may be in the main tree.
+- Explore `main` as it is in a fresh worktree: `ccm repo add kuukan` from the workspace root (`--as <dir>` when `worktrees/kuukan` is taken), or `git worktree add --detach <temp-dir> main` in a standalone checkout. Start that worktree's own agent copy; other sessions may be in the main tree.
+- In a workspace, run repo commands (`make proofs`, `scripts/agent-app.sh`, `scripts/ui`, `git log`) from `worktrees/kuukan`, and `ccm todo` and `ccm repo rm` from the workspace root. `docs/agent-vm.md` (`explore-app` kit mapping) says which `scripts/ui` and `scripts/seed` commands below have no equivalent here.
 - `FEATURES.md` is the map. Each entry says what the feature does, how a user reaches it (`Reach:`) and which proof shows it works (`Proof:`). An entry without a `Reach:` line is reached however its text suggests; note the gap in the report.
 
 ## The pass
@@ -28,11 +29,11 @@ This is the outer loop on top of the project's harness: use the app the way its 
 
 ## Filing
 
-- Look in `ccm todo ls` and in `git log` first; don't file what is open or already fixed.
-- One item per bug, filed with `ccm todo bug "<text>"` in the user's style: what you did, what you saw, what you expected, the seed scenario, and a screenshot. Attach the screenshot with `ccm todo attach <id> <path>` (or copy it to a persistent scratch path), since the agent copy's state dir is wiped on the next start.
+- Look in `ccm todo ls --repo kuukan` and in `git log` first; don't file what is open or already fixed.
+- One item per bug, filed with `ccm todo add "<title>" --repo kuukan --tag bug --body "<details>" --attach <screenshot>` in the user's style: what you did, what you saw, what you expected, the seed scenario, and a screenshot. `--attach` copies the file into `ccm`'s storage, so it outlives the agent copy's state dir, which is wiped on the next start; add more later with `ccm todo attach <id> <path>`.
 - A design opinion is not a bug. List suggestions in the report, not in `ccm todo`.
 - A failure the harness causes (a click that lands wrong, a copy that can't reach a state) is a harness gap: report it as one, not as an app bug.
 
 ## Finish
 
-Stop the agent copy, clean up any temporary worktree (`git worktree remove` in a standalone checkout), and report: the proofs' results, the items filed per area with their screenshot paths, harness gaps, suggestions, and what could not be explored (native menus, drag and drop, anything the project's `AGENTS.md` lists as out of the agent copy's reach).
+Stop the agent copy, remove the worktree you opened (`ccm repo rm <dir>` in a workspace, `git worktree remove <temp-dir>` in a standalone checkout), and report: the proofs' results, the items filed per area with their screenshot paths, harness gaps, suggestions, and what could not be explored (native menus, drag and drop, anything the project's `AGENTS.md` lists as out of the agent copy's reach).
