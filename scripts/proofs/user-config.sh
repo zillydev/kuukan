@@ -66,4 +66,4 @@ scripts/ui until 'test "$(yabai -m query --spaces --space | jq .index)" = 1' >/d
   || { echo "custom alt+p hotkey did not focus space 1"; exit 1; }
 echo "ok custom hotkey alt+p -> space 1"
 
-scripts/ui snap --bar proof-user-config
+scripts/ui snap --bar user-config-bar

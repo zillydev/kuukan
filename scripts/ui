@@ -38,10 +38,32 @@ case ${1:-} in
     bar=""
     [[ "${1:-}" == --bar ]] && { bar=1; shift; }
     name="${1:-snap-$(date +%H%M%S)}"
+    shot="$STATE/shots/$name.png"
+    limit="${SNAP_TIMEOUT_S:-15}"
+    # A name used once: the guest cannot recreate a share file the host moved away moments ago.
+    pass="snap-$(date +%s)-$$-$RANDOM.png"
+    rm -f "$shot"
+    # Retried because replayd, which captures the screen, stays down for up to 10 s after a sync kills it.
     # 320 pt is the bar plus the tallest popup; the width is clamped to the screen.
-    guest_exec 30 <<<"screencapture -x ${bar:+-R 0,0,10000,320} \"/Volumes/My Shared Files/agent/$name.png\"" >/dev/null
-    mv "$SHARE/$name.png" "$STATE/shots/$name.png"
-    echo "$STATE/shots/$name.png"
+    sum="$(guest_exec $((limit + 15)) <<EOF
+f="\$(mktemp /tmp/ui-snap.XXXXXX)" || exit 1
+trap 'rm -f "\$f"' EXIT
+end=\$((SECONDS + $limit))
+until said="\$(screencapture -x ${bar:+-R 0,0,10000,320} "\$f" 2>&1)" && [ -s "\$f" ]; do
+  if [ \$SECONDS -ge \$end ]; then echo "\${said:-screencapture wrote nothing}"; exit 1; fi
+  sleep 0.2
+done
+cp "\$f" "/Volumes/My Shared Files/agent/$pass" && cksum <"\$f"
+EOF
+)" || { rm -f "$SHARE/$pass"; die "snap $name: ${sum:-no answer from the guest}"; }
+    # The file can show up in the share empty or as NULs before its content does.
+    end=$((SECONDS + limit))
+    until [[ -n "$sum" && "$({ cksum <"$SHARE/$pass"; } 2>/dev/null)" == "$sum" ]]; do
+      ((SECONDS < end)) || { rm -f "$SHARE/$pass"; die "snap $name: the PNG did not cross the share within ${limit}s"; }
+      sleep 0.1
+    done
+    mv "$SHARE/$pass" "$shot"
+    echo "$shot"
     ;;
   key | click | rclick | move | drag) guest_exec 10 <<<"$env guestinput $(q "$@")" ;;
   bar-click)

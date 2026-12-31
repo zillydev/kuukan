@@ -83,6 +83,18 @@ run_with_timeout() {
   return "$rc"
 }
 
+# save_snap NAME LOG: leaves this run's screenshot at $out/NAME.png, or no file there and the reason last in LOG.
+save_snap() {
+  local png="$out/$1.png" shot
+  rm -f "$STATE/shots/proof-$1.png"
+  if shot="$(scripts/ui snap "proof-$1" 2>>"$2")" && cp "$shot" "$png" 2>>"$2"; then
+    [[ "$(head -c 8 "$png" | xxd -p)" != 89504e470d0a1a0a ]] || return 0
+    echo "prove: the snap is not a PNG" >>"$2"
+  fi
+  rm -f "$png"
+  return 1
+}
+
 out="$STATE/proofs"
 mkdir -p "$out"
 failed=0
@@ -95,12 +107,13 @@ for p in "${proofs[@]}"; do
   run="$(date +%H%M%S)"
   t0=$SECONDS
   why=""
+  rm -f "$out/$name.png"
   { scripts/ui run "$RESET" && scripts/agent-app.sh sync; } >"$log" 2>&1 || why="the guest was not reset, or its services did not restart"
   if [[ -z "$why" ]]; then
     run_with_timeout "$PROOF_TIMEOUT_S" "$p" "$log" || why="exit $?: $(tail -1 "$log")"
-    shot="$(scripts/ui snap "proof-$name" 2>>"$log")" && cp "$shot" "$out/$name.png"
+    save_snap "$name" "$log" || why="${why:+$why; }no screenshot: $(tail -1 "$log")"
     # A macOS dialog takes the focus and the keys, so whatever the proof said is about the dialog.
-    if dialog="$(scripts/ui dialog 2>>"$log")"; then why="a macOS dialog is up, see the snap: $dialog${why:+; $why}"; fi
+    if dialog="$(scripts/ui dialog 2>>"$log")"; then why="a macOS dialog is up: $dialog${why:+; $why}"; fi
     # A daemon that died during the proof leaves the bar looking fine for a while.
     down="$(scripts/agent-app.sh status 2>&1 | sed -n 's/^ *\([a-z]*\) DOWN$/\1/p' | tr '\n' ' ')"
     [[ -z "$down" ]] || why="${why:+$why; }not running afterwards: $down"
@@ -114,8 +127,12 @@ for p in "${proofs[@]}"; do
     { echo; echo "service logs:"; scripts/agent-app.sh logs; } >>"$log" 2>&1
     # Kept under the run's time too, so a failure that does not repeat can still be read after the next run.
     cp "$log" "$out/$name-$run.log"
-    [[ ! -f "$out/$name.png" ]] || cp "$out/$name.png" "$out/$name-$run.png"
-    report+=("FAIL  $name (${dt}s)  $why  ($out/$name-$run.png, log: $out/$name-$run.log)")
+    snap="no snap"
+    if [[ -f "$out/$name.png" ]]; then
+      snap="$out/$name-$run.png"
+      cp "$out/$name.png" "$snap"
+    fi
+    report+=("FAIL  $name (${dt}s)  $why  ($snap, log: $out/$name-$run.log)")
   fi
 done
 printf '%s\n' "${report[@]}"

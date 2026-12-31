@@ -11,7 +11,7 @@ Run `make` (default goal `help`) for the full list.
 | Command | Role |
 |---|---|
 | `make lint` | `scripts/check`, `config.default.json` check, `skhd/skhdrc` sync diff, `bash -n`, `shellcheck -S warning`, `spacesd check`, Swift `-typecheck -warnings-as-errors`, `FEATURES.md` proof links |
-| `make test` | `lint`, `build`, `check_test.py`, `spacelink-test`, `user_config_test.sh`, `okiro_test.sh`, `spacesd` unit, mirror/render replay and fake-desktop tests (ASan+UBSan), `render_skhdrc_test.sh`, `live_test.sh`, `skhd_link_test.sh`, `land_test.sh`, `setup_codesign_test.sh` |
+| `make test` | `lint`, `build`, `check_test.py`, `spacelink-test`, `user_config_test.sh`, `okiro_test.sh`, `prove_test.sh`, `spacesd` unit, mirror/render replay and fake-desktop tests (ASan+UBSan), `render_skhdrc_test.sh`, `live_test.sh`, `skhd_link_test.sh`, `land_test.sh`, `setup_codesign_test.sh` |
 | `make build` / `make clean` | Incremental compile of bar helpers (`appearance`, `audio_volume`, `bt_battery`), SpaceLink, and the VM tools `guestinput` and `virtualdisplay` (`bt_battery` holds a Bluetooth TCC grant; `clean` leaves it and live `spacesd` untouched) |
 | `make -C spacesd bin/spacesd` | Build and sign `spacesd` in a worktree (`spacesd/scripts/setup-codesign.sh` recreates `spacesd-selfsign`) |
 | `make agent` / `make stop` / `make proofs` | Start/stop this checkout's headless tart macOS VM (`docs/agent-vm.md`) and replay `scripts/proofs/*.sh` |
