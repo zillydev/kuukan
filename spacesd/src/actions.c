@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static uint32_t app_wid_for_pid(pid_t pid, int pinned_idx) {
@@ -175,8 +176,10 @@ static bool window_live_rect(uint32_t wid, struct rect* out) {
   return true;
 }
 
+static CGRect cg_rect(struct rect r) { return CGRectMake(round(r.x), round(r.y), round(r.w), round(r.h)); }
+
 static bool window_set_rect(pid_t pid, uint32_t wid, struct rect r) {
-  bool ok = sls_window_ax_set_frame(pid, wid, CGRectMake(round(r.x), round(r.y), round(r.w), round(r.h)));
+  bool ok = sls_window_ax_set_frame(pid, wid, cg_rect(r));
   if (!ok) logln("window %u: could not set its frame (ax=%d)", wid, sls_ax_trusted());
   return ok;
 }
@@ -414,7 +417,23 @@ static bool query_window_by_id(uint32_t wid, struct yabai_win_info* out) {
   return true;
 }
 
-// Full height under the bar, keeping the window's column.
+#define MAXIMIZE_WAIT_MS 500
+#define MAXIMIZE_POLL_US 15000
+
+// The live frame trails the resize, and a window with a maximum height or a fixed shape accepts it but stays short.
+static bool window_reaches(uint32_t wid, struct rect want) {
+  // A clock, not a count of polls: on a busy Mac each sleep can take several times what was asked.
+  uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + MAXIMIZE_WAIT_MS * NSEC_PER_MSEC;
+  struct rect cur;
+  while (window_live_rect(wid, &cur)) {
+    if (maximize_reached(want, cur)) return true;
+    if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= end) break;
+    usleep(MAXIMIZE_POLL_US);
+  }
+  return false;
+}
+
+// Full height under the bar, keeping the window's column. A window that cannot get there stays as it was.
 static void cmd_maximize(char* reply, size_t rsz) {
   rebuild_spaces();
   struct yabai_win_info wi;
@@ -430,10 +449,16 @@ static void cmd_maximize(char* reply, size_t rsz) {
     return;
   }
   struct rect usable = display_usable_rect(disp, g_cfg.bar_height);
-  struct rect want = rect_onto_display(disp, g_cfg.bar_height, (struct rect){wi.x, wi.y, wi.w, wi.h});
+  struct rect was = rect_onto_display(disp, g_cfg.bar_height, (struct rect){wi.x, wi.y, wi.w, wi.h}), want = was;
   want.y = usable.y;
   want.h = usable.h;
-  if (!window_set_rect(wi.pid, wi.wid, want)) {
+  bool ok = sls_window_ax_resize(wi.pid, wi.wid, cg_rect(want));
+  if (ok && !window_reaches(wi.wid, want)) {
+    window_set_rect(wi.pid, wi.wid, was);
+    ok = false;
+  }
+  if (!ok) {
+    logln("maximize: window %u refused %.0fx%.0f (ax=%d)", wi.wid, want.w, want.h, sls_ax_trusted());
     snprintf(reply, rsz, sls_ax_trusted() ? "err: window %u refused the frame"
                                           : "err: window %u: no Accessibility permission, run spacesd -m axprompt", wi.wid);
     return;

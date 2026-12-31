@@ -444,6 +444,12 @@ static void test_model(void) {
   struct rect above = rect_onto_display(disp, 39, (struct rect){0.0, -1080.0, 1920.0, 1041.0});
   assert(above.x == 0.0 && above.y == 39.0 && above.w == 1512.0 && above.h == 943.0);
 
+  struct rect tall = {300.0, 39.0, 500.0, 943.0};
+  assert(maximize_reached(tall, tall));
+  assert(maximize_reached(tall, (struct rect){300.0, 39.0, 499.0, 938.0}));
+  assert(!maximize_reached(tall, (struct rect){300.0, 39.0, 500.0, 943.0 - MAXIMIZE_ROW_SLACK}));
+  assert(!maximize_reached(tall, (struct rect){300.0, 200.0, 500.0, 943.0}));
+
   // Theater table add/find/remove and per-display bar plan.
   struct theater_entry tbl[4];
   int ntbl = 0;

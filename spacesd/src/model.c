@@ -330,6 +330,10 @@ struct rect rect_onto_display(struct rect disp, int bar_height, struct rect win)
   return off ? fit_rect(display_usable_rect(disp, bar_height), win) : win;
 }
 
+bool maximize_reached(struct rect want, struct rect got) {
+  return fabs(got.y - want.y) < 1.0 && got.h > want.h - MAXIMIZE_ROW_SLACK;
+}
+
 struct rect theater_center_rect(struct rect disp, int bar_height, double win_w, double win_h) {
   struct rect u = display_usable_rect(disp, bar_height);
   double x = u.x + (u.w - win_w) / 2.0;

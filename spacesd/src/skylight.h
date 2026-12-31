@@ -52,6 +52,9 @@ bool sls_window_ax_focus_visible(pid_t pid, uint32_t wid);
 // Move and resize via Accessibility. yabai's own resize also re-applies its cached position, which is the old
 // display's after a cross-display send.
 bool sls_window_ax_set_frame(pid_t pid, uint32_t wid, CGRect frame);
+// Same, but a window whose app rejects the size (Calculator) is not moved either: false. An app may still accept a
+// size and clamp it, so read the frame back.
+bool sls_window_ax_resize(pid_t pid, uint32_t wid, CGRect frame);
 // Move only: safe while the window is still resizing, when writing back the size just read would freeze it half-way.
 bool sls_window_ax_set_origin(pid_t pid, uint32_t wid, CGPoint origin);
 // True if this process holds Accessibility permission.

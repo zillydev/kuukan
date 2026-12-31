@@ -187,7 +187,7 @@ static bool ax_focus_impl(pid_t pid, uint32_t wid, bool skip_minimized) {
   return ok;
 }
 
-static bool ax_place(pid_t pid, uint32_t wid, CGPoint origin, const CGSize* sz) {
+static bool ax_place(pid_t pid, uint32_t wid, CGPoint origin, const CGSize* sz, bool must_resize) {
   AXUIElementRef app, w = ax_copy_window(pid, wid, &app);
   if (!w) return false;
   CFTypeRef size = sz ? AXValueCreate(kAXValueTypeCGSize, sz) : NULL;
@@ -197,7 +197,8 @@ static bool ax_place(pid_t pid, uint32_t wid, CGPoint origin, const CGSize* sz) 
   bool eui = ax_flag(app, enhanced);
   if (eui) AXUIElementSetAttributeValue(app, enhanced, kCFBooleanFalse);
   // macOS clamps a size to the screen the window is on, so set it before and after the move (yabai window_manager.c:731).
-  bool ok = (!size || AXUIElementSetAttributeValue(w, kAXSizeAttribute, size) != kAXErrorCannotComplete)
+  AXError sized = size ? AXUIElementSetAttributeValue(w, kAXSizeAttribute, size) : kAXErrorSuccess;
+  bool ok = (must_resize ? sized == kAXErrorSuccess : sized != kAXErrorCannotComplete)
       && AXUIElementSetAttributeValue(w, kAXPositionAttribute, pos) == kAXErrorSuccess;
   if (ok && size) AXUIElementSetAttributeValue(w, kAXSizeAttribute, size);
   if (eui) AXUIElementSetAttributeValue(app, enhanced, kCFBooleanTrue);
@@ -224,11 +225,15 @@ uint32_t sls_ax_focused_window(pid_t pid) {
 }
 
 bool sls_window_ax_set_frame(pid_t pid, uint32_t wid, CGRect frame) {
-  return ax_place(pid, wid, frame.origin, &frame.size);
+  return ax_place(pid, wid, frame.origin, &frame.size, false);
+}
+
+bool sls_window_ax_resize(pid_t pid, uint32_t wid, CGRect frame) {
+  return ax_place(pid, wid, frame.origin, &frame.size, true);
 }
 
 bool sls_window_ax_set_origin(pid_t pid, uint32_t wid, CGPoint origin) {
-  return ax_place(pid, wid, origin, NULL);
+  return ax_place(pid, wid, origin, NULL, false);
 }
 
 bool sls_window_ax_focus(pid_t pid, uint32_t wid) {

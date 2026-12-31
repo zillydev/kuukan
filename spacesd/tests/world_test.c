@@ -3,6 +3,7 @@
 #include <Block.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <assert.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,6 +154,7 @@ static void run_ms(uint64_t ms) {
   v_now = end;
 }
 int test_usleep(useconds_t us) { v_us += us; return 0; }
+__uint64_t test_clock_ns(clockid_t clock) { (void)clock; return v_us * 1000; }
 
 // ---- SkyLight ----
 CGDirectDisplayID CGMainDisplayID(void) { return 1; }
@@ -248,8 +250,15 @@ static uint32_t v_focused;
 static uint32_t v_ax_focused;
 static bool v_yabai_no_focused;
 static int v_frames_set, v_ax_fails;
-static bool v_fixed_size;
-CGError SLSGetWindowBounds(int cid, uint32_t wid, CGRect* f) { (void)cid; (void)wid; *f = v_frame; return 0; }
+static bool v_fixed_size, v_rejects_size; // the app keeps its size: accepting a new one, or with an error
+static double v_max_h, v_row_h;           // it caps the height, or rounds it down to whole text rows
+static CGRect v_shown;                    // what the window server still reports until v_shown_until
+static uint64_t v_lag_us, v_shown_until;
+CGError SLSGetWindowBounds(int cid, uint32_t wid, CGRect* f) {
+  (void)cid; (void)wid;
+  *f = v_us < v_shown_until ? v_shown : v_frame;
+  return 0;
+}
 
 // ---- Dock (the scripting addition) and yabai ----
 bool yabai_sa_space_switch(uint64_t sid) { v_show(sid); return true; }
@@ -458,11 +467,16 @@ bool sls_window_ax_set_frame(pid_t p, uint32_t w, CGRect f) {
   (void)p; (void)w;
   v_frames_set++;
   if (v_ax_fails > 0) { v_ax_fails--; return false; }
-  if (v_fixed_size) f.size = v_frame.size;
+  if (v_fixed_size || v_rejects_size) f.size = v_frame.size;
+  if (v_max_h > 0 && f.size.height > v_max_h) f.size.height = v_max_h;
+  if (v_row_h > 0) f.size.height -= fmod(f.size.height, v_row_h);
+  v_shown = v_frame;
+  v_shown_until = v_us + v_lag_us;
   v_frame = f;
   return true;
 }
-bool sls_window_ax_set_origin(pid_t p, uint32_t w, CGPoint o) { (void)p; (void)w; (void)o; return true; }
+bool sls_window_ax_resize(pid_t p, uint32_t w, CGRect f) { return !v_rejects_size && sls_window_ax_set_frame(p, w, f); }
+bool sls_window_ax_set_origin(pid_t p, uint32_t w, CGPoint o) { (void)p; (void)w; v_frame.origin = o; return true; }
 char* workspace_copy_app_name(pid_t p) { (void)p; return NULL; }
 bool workspace_activate_app(const char* n) { (void)n; return true; }
 pid_t workspace_pid_for_app(const char* n) { (void)n; return 0; }
@@ -536,7 +550,9 @@ static void world(void) {
   v_yabai_no_focused = false;
   v_frame = CGRectMake(0, 40, 500, 400);
   v_frames_set = v_ax_fails = 0;
-  v_fixed_size = false;
+  v_fixed_size = v_rejects_size = false;
+  v_max_h = v_row_h = 0;
+  v_lag_us = v_shown_until = 0;
   v_swapped = v_silent = false;
   v_hang_on[0] = v_late[0] = '\0';
   v_ndisp = 2;
@@ -975,22 +991,73 @@ static void test_frames(void) {
     expect_frame("fitted", 0, 40, 1500, 860);
     assert(v_frames_set == fails + 1);
   }
-  world();
-  add_win(3, "a");
-  run(1, "destroy", NULL);
-  v_fixed_size = true;
-  v_frame = CGRectMake(1200, 40, 500, 400);
-  run_ms(2000);
-  expect_frame("moved, not resized", 1000, 40, 500, 400);
-  assert(v_frames_set == 1);
+  for (int rejects = 0; rejects < 2; rejects++) {
+    world();
+    add_win(3, "a");
+    run(1, "destroy", NULL);
+    v_fixed_size = !rejects;
+    v_rejects_size = rejects;
+    v_frame = CGRectMake(1200, 40, 500, 400);
+    run_ms(2000);
+    expect_frame("moved, not resized", 1000, 40, 500, 400);
+    assert(v_frames_set == 1);
+  }
 
   world();
   v_focused = 1;
   v_frame = CGRectMake(300, 200, 500, 400);
   expect("maximize", run(1, "maximize", NULL), "ok: window 1 maximized");
   expect_frame("maximize", 300, 40, 500, 860);
+  expect("maximize again", run(1, "maximize", NULL), "ok: window 1 maximized");
+  expect_frame("maximize again", 300, 40, 500, 860);
   v_ax_fails = 1;
-  assert(strncmp(run(1, "maximize", NULL), "err", 3) == 0);
+  expect("maximize, app hung", run(1, "maximize", NULL), "err: window 1 refused the frame");
+
+  // The window server shows the new size late, and Terminal stops at a whole row.
+  world();
+  v_focused = 1;
+  v_frame = CGRectMake(300, 200, 500, 400);
+  v_lag_us = 200000;
+  v_row_h = 14;
+  expect("maximize by rows", run(1, "maximize", NULL), "ok: window 1 maximized");
+  expect_frame("maximize by rows", 300, 40, 500, 854);
+  assert(v_frames_set == 1);
+
+  // Calculator rejects the size with an error, so it is never moved.
+  world();
+  v_focused = 1;
+  v_frame = CGRectMake(300, 200, 230, 408);
+  v_rejects_size = true;
+  expect("maximize, size rejected", run(1, "maximize", NULL), "err: window 1 refused the frame");
+  expect_frame("maximize, size rejected", 300, 200, 230, 408);
+  assert(v_frames_set == 0);
+
+  // An app that accepts the size and keeps or caps its own gets its frame back.
+  for (int caps = 0; caps < 2; caps++) {
+    world();
+    v_focused = 1;
+    v_frame = CGRectMake(300, 200, 500, 400);
+    v_fixed_size = !caps;
+    v_max_h = caps ? 600 : 0;
+    v_lag_us = 60000;
+    uint64_t before = v_us;
+    expect("maximize, size clamped", run(1, "maximize", NULL), "err: window 1 refused the frame");
+    expect_frame("maximize, size clamped", 300, 200, 500, 400);
+    assert(v_frames_set == 2 && v_us - before < 600000);
+  }
+
+  for (int rejects = 0; rejects < 2; rejects++) {
+    world();
+    v_focused = 1;
+    v_frame = CGRectMake(300, 200, 500, 400);
+    v_fixed_size = !rejects;
+    v_rejects_size = rejects;
+    expect("theater, fixed size", run(1, "theater", NULL), "ok: theater on mc=2 wid=1");
+    run_ms(1000);
+    expect_frame("theater, fixed size", 500, 270, 500, 400);
+    expect("theater off, fixed size", run(1, "theater", NULL), "ok: theater off mc=2");
+    expect_frame("theater off, fixed size", 300, 200, 500, 400);
+  }
 
   // Theater works on the space without a UUID, and says so when the window keeps its size.
   world();

@@ -33,6 +33,7 @@ What changed in each release, written for people using kuukan. Build-time and in
 - **Hotkeys pressed while yabai hangs all running afterwards:** a hotkey pressed while `spacesd` is stuck, or left waiting for more than a second, is dropped, so repeated `alt+w` presses during a hang no longer close more workspaces once it ends. Quick presses in a row still all work.
 - **Windows too large for the display they are sent to:** sending a window to a smaller display (`shift+alt+1`…`0`, `shift+alt+g`), or closing a space (`alt+w`) whose windows are on the second display, moves it and shrinks only what does not fit, so its title bar stays below SketchyBar; a window that already fits keeps its size.
 - **`alt+f` and Theater mode after sending a window to the other display:** both use the window's real position, so maximizing no longer throws it back to the display it came from.
+- **`alt+f` on a window that cannot grow:** a window with a fixed or limited height, such as Calculator, stays where it was, and `spacesd -m maximize` answers with an error instead of "maximized".
 - **Extra empty workspaces after a quick unplug:** unplugging the second display while its mirrors are still being created removes the ones made so far.
 - **New space names that did not stick:** once 64 names are saved, a new one replaces the oldest name of a space that no longer exists.
 - **Space names lost on a full disk:** `spacesd` replaces its saved space names and mirror pairs only after the new copy is completely written, and logs a save that fails.

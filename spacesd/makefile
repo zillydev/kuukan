@@ -45,7 +45,7 @@ test: check $(TEST_SRC) $(REPLAY_SRC) $(WORLD_SRC) $(CONTROL_SRC)
 	./bin/test
 	clang $(TEST_CFLAGS) $(REPLAY_SRC) -o bin/replay_test
 	./bin/replay_test
-	clang $(TEST_CFLAGS) -Dusleep=test_usleep $(WORLD_SRC) -o bin/world_test -framework CoreFoundation -framework CoreGraphics
+	clang $(TEST_CFLAGS) -Dusleep=test_usleep -Dclock_gettime_nsec_np=test_clock_ns $(WORLD_SRC) -o bin/world_test -framework CoreFoundation -framework CoreGraphics
 	./bin/world_test
 	clang $(TEST_CFLAGS) -Dclock_gettime_nsec_np=test_clock $(CONTROL_SRC) -o bin/control_test -framework CoreFoundation
 	./bin/control_test
