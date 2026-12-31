@@ -64,6 +64,17 @@ PLUGIN_DIR="$HOME/.config/sketchybar/plugins"
 SPACESD="${SPACESD:-$HOME/.config/kuukan/spacesd/bin/spacesd}"
 [[ -x "$SPACESD" ]] || SPACESD="$SCRIPT_DIR/../spacesd/bin/spacesd"
 
+# Quotes each argument for the sh that sketchybar runs script= and click_script= with.
+# bash 3.2 mangles an escaped quote written directly in the replacement, so it comes from a variable.
+shq() {
+  local arg out="" quote="'\\''"
+  for arg in "$@"; do out+="${out:+ }'${arg//\'/$quote}'"; done
+  printf '%s' "$out"
+}
+# plugin NAME [ARG...]: the command that runs a bar plugin.
+plugin() { shq "$PLUGIN_DIR/$1.sh" "${@:2}"; }
+SPACESD_CMD="$(shq "$SPACESD")"
+
 # Collect popup item names dynamically so opening any popup closes the rest.
 STATUS_POPUP_ANCHOR=""
 if [[ "$W_BATTERY" == "true" ]]; then
@@ -82,6 +93,7 @@ TODO_ICONS=()
 TODO_FILES=()
 while IFS=$'\t' read -r tid ticon tfile; do
   [[ -n "$tid" && -n "$tfile" ]] || continue
+  printf -v tfile %b "$tfile" # undoes the backslash escapes of @tsv
   TODO_IDS+=("$tid")
   TODO_ICONS+=("$ticon")
   TODO_FILES+=("${tfile/#\~/$HOME}")
@@ -91,7 +103,7 @@ done < <(jq -r '.widgets.todos // [] | .[] | [(.id // ""), (.icon // "󰄱"), (.
 close_popups_except() {
   local keep="$1" cmd="sketchybar" item
   for item in "${POPUP_ITEMS[@]}"; do
-    [[ "$item" != "$keep" ]] && cmd="$cmd --set $item popup.drawing=off"
+    [[ "$item" != "$keep" ]] && cmd="$cmd --set $(shq "$item") popup.drawing=off"
   done
   printf '%s' "$cmd"
 }
@@ -126,7 +138,7 @@ for i in $(seq 2 22); do
                                 background.padding_right=2
                                 script=""
                                 update_freq=0
-                                "click_script=$SPACESD -m focus $i")
+                                "click_script=$SPACESD_CMD -m focus $i")
 done
 sketchybar "${space_args[@]}"
 
@@ -147,7 +159,7 @@ if [[ "$W_CLOCK" == "true" ]]; then
                         popup.background.corner_radius=10 \
                         popup.background.border_color="$SURFACE1" \
                         popup.background.border_width=1 \
-                        script="$PLUGIN_DIR/clock.sh" \
+                        script="$(plugin clock)" \
              --subscribe clock mouse.exited.global
 
   cal_args=()
@@ -166,7 +178,7 @@ if [[ "$W_CLOCK" == "true" ]]; then
 fi
 
 if [[ -n "$STATUS_POPUP_ANCHOR" ]]; then
-  status_click="$(close_popups_except "$STATUS_POPUP_ANCHOR") --set $STATUS_POPUP_ANCHOR popup.drawing=toggle; $PLUGIN_DIR/status_detail.sh &"
+  status_click="$(close_popups_except "$STATUS_POPUP_ANCHOR") --set $STATUS_POPUP_ANCHOR popup.drawing=toggle; $(plugin status_detail) &"
   status_args=(
     --add item spacer.1 right
     --set spacer.1 width=6 icon.drawing=off label.drawing=off background.drawing=off
@@ -188,7 +200,7 @@ if [[ -n "$STATUS_POPUP_ANCHOR" ]]; then
                     popup.background.corner_radius=10
                     "popup.background.border_color=$SURFACE1"
                     popup.background.border_width=1
-                    "script=$PLUGIN_DIR/battery.sh"
+                    "script=$(plugin battery)"
       --subscribe battery power_source_change system_woke mouse.exited.global
     )
   fi
@@ -205,7 +217,7 @@ if [[ -n "$STATUS_POPUP_ANCHOR" ]]; then
                    label.drawing=off
                    background.drawing=off
                    "click_script=$status_click"
-                   "script=$PLUGIN_DIR/volume.sh '$FONT' '$RED' '$BLUE'"
+                   "script=$(plugin volume "$FONT" "$RED" "$BLUE")"
       --subscribe volume volume_change system_woke
     )
     if [[ "$STATUS_POPUP_ANCHOR" == "volume" ]]; then
@@ -269,7 +281,7 @@ if [[ "$W_CPU_RAM" == "true" ]]; then
                                icon.drawing=off \
                                update_freq=2 \
                                background.drawing=off \
-                               script="$PLUGIN_DIR/cpu.sh" \
+                               script="$(plugin cpu)" \
              --add item ram_label right \
              --set ram_label label.font="$FONT:Bold:7.0" \
                              label.color="$SUBTEXT" \
@@ -287,7 +299,7 @@ if [[ "$W_CPU_RAM" == "true" ]]; then
                                icon.drawing=off \
                                update_freq=5 \
                                background.drawing=off \
-                               script="$PLUGIN_DIR/ram.sh" \
+                               script="$(plugin ram)" \
              --add bracket cpu_bracket cpu_label cpu_percent ram_label ram_percent \
              --set cpu_bracket background.color="$SURFACE0" background.corner_radius=5 background.height=26
 fi
@@ -305,12 +317,13 @@ add_pinned_app() {
                            label.padding_right=6 \
                            label.drawing=off \
                            background.drawing=off \
-                           click_script="$SPACESD -m app '$app_name'"
+                           click_script="$SPACESD_CMD -m app $(shq "$app_name")"
 }
 
 PAPP_ITEMS=()
 while IFS=$'\t' read -r pid papp picon; do
   [[ -n "$pid" && -n "$papp" ]] || continue
+  printf -v papp %b "$papp" # undoes the backslash escapes of @tsv
   if ((${#PAPP_ITEMS[@]} == 0)); then
     sketchybar --add item spacer.2 right \
                --set spacer.2 width=6 icon.drawing=off label.drawing=off background.drawing=off
@@ -355,7 +368,7 @@ if [[ "$W_THEME" == "true" ]]; then
              --set theme icon="󰖔" \
                          icon.color="$MAUVE" \
                          "${notch_button[@]}" \
-                         script="$PLUGIN_DIR/theme.sh '$THEME_SHORTCUT' '$MAUVE' '$YELLOW'" \
+                         script="$(plugin theme "$THEME_SHORTCUT" "$MAUVE" "$YELLOW")" \
              --subscribe theme mouse.clicked theme_change system_woke \
              --add bracket theme_bracket theme \
              --set theme_bracket background.color="$SURFACE0" background.corner_radius=5 background.height=26
@@ -364,13 +377,12 @@ fi
 if [[ "$W_OKIRO" == "true" ]]; then
   [[ "$W_THEME" == "true" ]] && add_notch_spacer theme_okiro 6
 
-  okiro_script="$PLUGIN_DIR/okiro.sh $(printf '%q ' "$OKIRO_BIN" "$SUBTEXT")"
   # The daemon pushes the icon and its colour; until it answers, the item looks idle.
   sketchybar --add item okiro q \
              --set okiro icon="󰒲" \
                          icon.color="$SUBTEXT" \
                          "${notch_button[@]}" \
-                         script="$okiro_script" \
+                         script="$(plugin okiro "$OKIRO_BIN" "$SUBTEXT")" \
              --subscribe okiro mouse.clicked \
              --add bracket okiro_bracket okiro \
              --set okiro_bracket background.color="$SURFACE0" background.corner_radius=5 background.height=26
@@ -406,7 +418,7 @@ add_todo_widget() {
                   label.drawing=off
                   background.drawing=off
                   update_freq=30
-                  "click_script=$(close_popups_except "$name") --set $name popup.drawing=toggle"
+                  "click_script=$(close_popups_except "$name") --set $(shq "$name") popup.drawing=toggle"
                   popup.horizontal=on
                   popup.align=center
                   popup.height=200
@@ -414,7 +426,7 @@ add_todo_widget() {
                   popup.background.corner_radius=10
                   "popup.background.border_color=$SURFACE1"
                   popup.background.border_width=1
-                  "script=$PLUGIN_DIR/todo.sh '$file' $label_chars"
+                  "script=$(plugin todo "$file" "$label_chars")"
     --subscribe "$name" mouse.clicked mouse.exited.global
     --add item "$name.section.doing" "popup.$name"
     --set "$name.section.doing" icon.drawing=off label="Doing" "label.font=$FONT:Bold:11.0"
@@ -455,7 +467,7 @@ fi
 
 # ===== Media popup widget (right of notch) =====
 if [[ "$W_MEDIA" == "true" ]]; then
-  media_script="$PLUGIN_DIR/media_ctrl.sh '$MEDIA_APP'"
+  media_script="$(plugin media_ctrl "$MEDIA_APP")"
   sketchybar --add item media.spacer e \
              --set media.spacer width=20 icon.drawing=off label.drawing=off background.drawing=off \
              --add item media.anchor e \
@@ -567,7 +579,7 @@ if [[ "$W_LOCK" == "true" ]]; then
              --add item  animator left \
              --set animator drawing=off \
                             updates=on \
-                            script="$PLUGIN_DIR/wake.sh '$BAR_HEIGHT' '$NOTCH_WIDTH'" \
+                            script="$(plugin wake "$BAR_HEIGHT" "$NOTCH_WIDTH")" \
              --subscribe animator lock unlock
 fi
 

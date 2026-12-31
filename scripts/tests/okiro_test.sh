@@ -78,14 +78,14 @@ has "the theme button has a fixed width" "$(button theme)" 'icon\.width=32 icon\
 is "okiro and theme are the same button" "$(button okiro)" "$(button theme)"
 lacks "no popup rows" "$on" 'popup\.okiro\|--add item okiro\.'
 clock="$(grep -- '--add item clock right' <<<"$on" || true)"
-has "opening the clock closes the other popups" "$clock" 'click_script=.*--set todo.work popup.drawing=off'
+has "opening the clock closes the other popups" "$clock" 'click_script=.*--set '\''todo.work'\'' popup.drawing=off'
 lacks "opening the clock leaves okiro alone" "$clock" 'okiro'
 is "a reload syncs with the daemon" "$(tail -1 <<<"$on")" "okiro --bar-sync"
 
 lacks "nothing of okiro is left when it is disabled" "$(rc "{\"widgets\": {$okiro}}")" okiro
 
 moved="$(rc '{"widgets": {"okiro": {"bin": "~/my tools/okiro"}}}')"
-if grep -qF -- "/okiro.sh $(printf '%q' "$T/home/my tools/okiro") 0xffa6adc8 " <<<"$moved"; then ok "bin: ~ and spaces"; else fail "bin: ~ and spaces"; fi
+if grep -qF -- "/okiro.sh' '$T/home/my tools/okiro' '0xffa6adc8' " <<<"$moved"; then ok "bin: ~ and spaces"; else fail "bin: ~ and spaces"; fi
 is "bin: a reload syncs with the configured binary" "$(tail -1 <<<"$moved")" "okiro --bar-sync"
 lacks "bin: a missing binary is not run" "$(rc '{"widgets": {"okiro": {"bin": "/nowhere/okiro"}}}')" '^okiro '
 for odd in '"okiro": false' '"okiro": {"enabled": "no"}' '"okiro": {"bin": 7}' '"okiro": {"enabled": 0, "bin": ["x"]}'; do

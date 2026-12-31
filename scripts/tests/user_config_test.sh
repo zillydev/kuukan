@@ -57,4 +57,63 @@ for rc in sketchybar/sketchybarrc yabai/yabairc; do
   done
 done
 
+# ===== script= and click_script= commands =====
+# Every command the bar registers, run by /bin/sh as sketchybar does, with stand-ins that print the arguments they get.
+ODD="Pat's \$HOME \`id\` \"q\" \\ \\n & ; * Tasks"
+ODD_HOME="$T/Pat's home"
+mkdir -p "$ODD_HOME/.config/sketchybar/plugins" "$T/log" "$T/print" "$T/Pat's bin"
+cat >"$T/log/sketchybar" <<'SH'
+#!/bin/sh
+for arg; do case "$arg" in script=?* | click_script=?*) printf '%s\n' "${arg#*script=}" >>"$CALLS" ;; esac; done
+SH
+cat >"$T/print/sketchybar" <<'SH'
+#!/bin/sh
+printf '%s' "${0##*/}"
+[ $# -eq 0 ] || printf '|%s' "$@"
+echo
+SH
+chmod +x "$T/log/sketchybar" "$T/print/sketchybar"
+for plugin in "$ROOT"/sketchybar/plugins/*.sh; do cp "$T/print/sketchybar" "$ODD_HOME/.config/sketchybar/plugins/${plugin##*/}"; done
+cp "$T/print/sketchybar" "$T/Pat's bin/spacesd"
+jq -n --arg odd "$ODD" '{
+  bar: {font: $odd, colors: {red: "r\($odd)", blue: "b\($odd)", mauve: "m\($odd)", yellow: "y\($odd)", subtext: "s\($odd)"}},
+  widgets: {
+    theme: {shortcut: $odd}, okiro: {bin: "~/\($odd)/okiro"}, media: {app: $odd},
+    todos: [{id: "todo.pat'"'"'s", icon: "x", file: "~/\($odd)/Todos.md"}, {id: "todo.b", icon: "x", file: "/\($odd)"}]
+  },
+  pinned_apps: [{id: "Odd", app: $odd, icon: "x", bar: true}]
+}' >"$T/odd.json"
+
+for shell in /bin/bash "$(command -v bash)"; do
+  version="bash $("$shell" -c 'echo "${BASH_VERSION%%(*}"')"
+  : >"$T/calls"
+  CALLS="$T/calls" HOME="$ODD_HOME" KUUKAN_CONFIG="$T/odd.json" SPACESD="$T/Pat's bin/spacesd" PATH="$T/log:$PATH" \
+    "$shell" "$ROOT/sketchybar/sketchybarrc" >/dev/null 2>"$T/err"
+  : >"$T/ran"
+  broken=0
+  while IFS= read -r command; do
+    # cat reads until a command's background part has finished too.
+    if HOME="$ODD_HOME" PATH="$T/print:$PATH" /bin/sh -c "$command" 2>"$T/sh.err" | cat >>"$T/ran" && [[ ! -s "$T/sh.err" ]]; then continue; fi
+    printf '  %s\n  %s\n' "$command" "$(cat "$T/sh.err")"
+    broken=1
+  done <"$T/calls"
+  if [[ $broken == 0 && -s "$T/calls" && ! -s "$T/err" ]]; then ok "$version: sh runs every command"; else fail "$version: sh runs every command"; fi
+  while IFS= read -r want; do
+    if grep -qxF -- "$want" "$T/ran"; then ok "$version: ${want%%|*} gets its arguments verbatim"; else fail "$version: no command ran $want"; fi
+  done <<EOT
+todo.sh|$ODD_HOME/$ODD/Todos.md|45
+todo.sh|/$ODD|45
+volume.sh|$ODD|r$ODD|b$ODD
+theme.sh|$ODD|m$ODD|y$ODD
+okiro.sh|$ODD_HOME/$ODD/okiro|s$ODD
+media_ctrl.sh|$ODD
+wake.sh|39|200
+spacesd|-m|app|$ODD
+spacesd|-m|focus|22
+status_detail.sh
+sketchybar|--set|clock|popup.drawing=off|--set|battery|popup.drawing=off|--set|media.anchor|popup.drawing=off|--set|todo.b|popup.drawing=off|--set|todo.pat's|popup.drawing=toggle
+sketchybar|--set|battery|popup.drawing=off|--set|media.anchor|popup.drawing=off|--set|todo.pat's|popup.drawing=off|--set|todo.b|popup.drawing=off|--set|clock|popup.drawing=toggle
+EOT
+done
+
 exit $bad

@@ -21,6 +21,7 @@ What changed in each release, written for people using kuukan. Build-time and in
 - **Atomic SpaceLink updates:** installing or updating `~/Applications/SpaceLink.app` verifies the bundle signature and swaps it atomically with rollback on failure so the default browser is never left missing.
 
 ### Fixed
+- **Bar items failing on an apostrophe in the config:** a todo file such as `~/Pat's Tasks/Todos.md`, and an app name, `okiro` path, theme shortcut, font or colour with an apostrophe or another shell character, reaches the bar's scripts exactly as written in `config.json`.
 - **Long tasks running out of the todo popup:** the popup is wide enough for 45 characters, and a longer task, also one in Chinese, Japanese or Korean or with emoji, ends in `…` inside its right edge.
 - **Slow space creation and closing (`alt+n`, `alt+w`):** `spacesd` polls for created and destroyed spaces at a 15 ms two-read settle interval without duplicate off-screen waits, redundant single-display mirror sweeps, or multi-step gone re-probes, keeping space creation and closing responsive on both single- and dual-display setups while preserving all transient-read safety guards.
 - **Moving a space (`shift+alt+h`/`l`) crashing the Dock:** several moves in a row all work, and the space keeps its windows' focus.
