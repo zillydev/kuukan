@@ -68,9 +68,11 @@ static void reconcile_stranded(bool disconnecting) {
 // False if there is a file that cannot be read.
 static bool read_pairs_file(char* buf, size_t cap) {
   FILE* f = fopen(g_pairs_path, "r");
-  bool ok = f || errno == ENOENT;
   buf[f ? fread(buf, 1, cap - 1, f) : 0] = '\0';
+  bool ok = f ? !ferror(f) : errno == ENOENT;
+  int saved = errno;
   if (f) fclose(f);
+  errno = saved;
   return ok;
 }
 
@@ -80,13 +82,20 @@ static int load_pairs(struct space_pair* out) {
   return pairs_parse(buf, out, MAX_SPACES);
 }
 
-static void write_pairs(const struct space_pair* pairs, int n) {
-  char buf[8192] = "", old[8192];
+// Text that is there already is not written again; NULL writes it all the same, to find out if the file can be saved.
+static bool save_pairs_file(const char* text) {
+  char old[8192];
+  bool known = read_pairs_file(old, sizeof(old));
+  if (known && ((text && strcmp(text, old) == 0) || file_replace(g_pairs_path, text ? text : old))) return true;
+  logln("mirror: cannot %s %s: %s", known ? "save" : "read", g_pairs_path, strerror(errno));
+  return false;
+}
+
+static bool write_pairs(const struct space_pair* pairs, int n) {
+  char buf[8192] = "";
   size_t off = 0;
   for (int k = 0; k < n; k++) pairs_append(buf, sizeof(buf), &off, pairs[k].mirror, pairs[k].primary);
-  bool known = read_pairs_file(old, sizeof(old));
-  if (!known || (strcmp(buf, old) != 0 && !file_replace(g_pairs_path, buf)))
-    logln("mirror: cannot %s %s: %s", known ? "save" : "read", g_pairs_path, strerror(errno));
+  return save_pairs_file(buf);
 }
 
 int mirror_on_record(int p) {
@@ -360,23 +369,23 @@ void full_resync(const char* why) {
 
 // The pair file is not rewritten until a connect is done, so mirrors are added to it as they come: an unplug before
 // then still finds them and removes them.
-static void remember_mirror(struct space_pair p) {
+static bool remember_mirror(struct space_pair p) {
   struct space_pair pairs[MAX_SPACES + 1];
   int n = load_pairs(pairs);
   for (int k = 0; k < n; k++)
-    if (strcmp(pairs[k].mirror, p.mirror) == 0) return;
+    if (strcmp(pairs[k].mirror, p.mirror) == 0) return true;
   pairs[n++] = p;
-  write_pairs(pairs, n);
+  return write_pairs(pairs, n);
 }
 
 // For a mirror that is about to be D2's last space.
-static void remember_new_mirror(const char* uuid) {
+static bool remember_new_mirror(const char* uuid) {
   struct space_pair p = {.primary = "-"};
   bool settled = settled_spaces();
   for (int i = 0; settled && i < g_nsp; i++)
     if (g_sp[i].display == 1 && g_sp[i].pair >= 0) p = pair_of(i);
   memcpy(p.mirror, uuid, sizeof(p.mirror));
-  remember_mirror(p);
+  return remember_mirror(p);
 }
 
 void mirrors_remember(void) {
@@ -416,15 +425,15 @@ static bool create_d2_space_at_end(void) {
     nu = find_space(sid);
   }
   if (nu < 0) return false;
-  if (g_sp[nu].display != 2) {
-    // yabai may still carry out a command it did not answer; recorded, the space is cleaned up once yabai answers.
-    if (yabai_silent()) { remember_new_mirror(u); return false; }
-    logln("mirror connect: stray on d%d, destroying it", g_sp[nu].display);
+  int on = g_sp[nu].display;
+  // yabai may still carry out a command it did not answer; recorded, the space is cleaned up once yabai answers.
+  if (on != 2 && yabai_silent()) { remember_new_mirror(u); return false; }
+  if (on != 2 || !remember_new_mirror(u)) {
+    logln("mirror connect: new space on d%d is %s, destroying it", on, on == 2 ? "not on record" : "a stray");
     nu = spare_space(sid, err, sizeof(err));
     if (nu < 0 || !destroy_space(nu, err, sizeof(err))) logln("mirror connect: %s", err);
     return false;
   }
-  remember_new_mirror(u);
   nu = find_space(sid);
   int last = last_space_on(g_sp, g_nsp, 2);
   if (nu >= 0 && last >= 0 && last != nu &&!reorder_space(nu, last, err, sizeof(err))) logln("mirror connect: %s", err);
@@ -508,6 +517,13 @@ static void mirror_connect_step(void) {
     logln("mirror connect: leftover mirror %.8s: %s", pairs[k].mirror, err);
     // One that cannot be emptied becomes a workspace like any other instead of holding up the connect.
     if (g_leftover_tries++ < 10 || !settled_spaces()) { schedule_connect_step(500); return; }
+  }
+
+  // A mirror that is not on record would stay as a workspace at the next unplug and get a mirror of its own after it.
+  if (!save_pairs_file(NULL)) {
+    logln("mirror connect: making no mirrors, as they could not be recorded");
+    end_connect("connect-abort");
+    return;
   }
 
   int d1 = 0, d2 = 0;

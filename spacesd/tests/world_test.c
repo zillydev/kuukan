@@ -959,6 +959,116 @@ static void test_mismatch(void) {
   printf("ok    world: mirrors made while the counts differ leave with the display, and only those\n");
 }
 
+static void plug_in(uint64_t ms) {
+  v_ndisp = 2;
+  v_insert(2, "blank", true);
+  on_display_reconfig(2, 0, NULL);
+  run_ms(ms);
+}
+// macOS drops the space a display came with and keeps the ones made there.
+static void unplug_blank(void) {
+  int i = v_named("blank");
+  if (i >= 0) v_remove(i);
+  unplug();
+}
+static void expect_mirrored(const char* what) {
+  int mirrors, workspaces = count_workspaces(g_sp, g_nsp, &mirrors);
+  if (workspaces != 3 || mirrors != 3) expect(what, order(), "3 workspaces with 3 mirrors");
+}
+
+enum lock { DIR_READ_ONLY, FILE_LOCKED, FILE_UNREADABLE };
+static void lock_record(enum lock how, bool on) {
+  if (how == DIR_READ_ONLY) assert(chmod(dir, on ? 0500 : 0700) == 0);
+  if (how == FILE_LOCKED) assert(chflags(g_pairs_path, on ? UF_IMMUTABLE : 0) == 0);
+  if (how == FILE_UNREADABLE) assert(chmod(g_pairs_path, on ? 0 : 0600) == 0);
+}
+static void lock_dir(void) { lock_record(DIR_READ_ONLY, true); }
+
+// A mirror that is not on record stays behind as a workspace at the next unplug, and then gets a mirror of its own.
+static void test_unsaved_record(void) {
+  const struct { const char* what; enum lock how; const char* record; } CASES[] = {
+    {"no file in a read-only directory", DIR_READ_ONLY, NULL},
+    {"empty file in a read-only directory", DIR_READ_ONLY, ""},
+    {"old pairs in a read-only directory", DIR_READ_ONLY, "a A\nb B\nc C\n"},
+    {"locked empty file", FILE_LOCKED, ""},
+    {"unreadable file", FILE_UNREADABLE, "a A\nb B\nc C\n"},
+  };
+  for (size_t k = 0; k < sizeof(CASES) / sizeof(CASES[0]); k++) {
+    const char *what = CASES[k].what, *record = CASES[k].record;
+    world();
+    unplug();
+    unlink(g_pairs_path);
+    if (record) {
+      FILE* f = fopen(g_pairs_path, "w");
+      assert(f && fputs(record, f) >= 0 && fclose(f) == 0);
+    }
+    lock_record(CASES[k].how, true);
+    for (int round = 0; round < 3; round++) {
+      uint64_t sids = v_next_sid;
+      plug_in(60000);
+      expect(what, order(), "P A B C | blank");
+      assert(v_next_sid == sids + 1); // the display's own space; none was made and removed again
+      unplug_blank();
+      expect(what, order(), "P A B C");
+    }
+    lock_record(CASES[k].how, false);
+    expect(what, saved(g_pairs_path), record ? record : "");
+    plug_in(60000);
+    expect_mirrored(what);
+    unplug_blank();
+    expect(what, order(), "P A B C");
+  }
+
+  // Replacing the file needs only its directory, so a read-only file is no obstacle.
+  world();
+  unplug();
+  assert(chmod(g_pairs_path, 0400) == 0);
+  plug_in(60000);
+  expect_mirrored("read-only file");
+  unplug_blank();
+  expect("read-only file", order(), "P A B C");
+
+  // Mirrors on record still leave a display that came back at once, and a user's space on display 2 is not carried off.
+  world();
+  lock_dir();
+  for (int i = 0; i < v_nsp; i++) { v_sp[i].display = 1; v_sp[i].visible = i == 1; }
+  v_insert(2, "mine", false);
+  add_win(3, "mine");
+  plug_in(60000);
+  expect("leftovers", order(), "P A B C | mine blank");
+  lock_record(DIR_READ_ONLY, false);
+
+  // An unreadable record says of no space on display 2 that it is a mirror, so one with a window must not be pulled.
+  world();
+  lock_record(FILE_UNREADABLE, true);
+  on_display_reconfig(2, 0, NULL);
+  run_ms(60000);
+  expect("mirrors in use", order(), "P A B C | a b c");
+  lock_record(FILE_UNREADABLE, false);
+
+  // The record stops being writable at any one moment of a connect.
+  int unrecorded = 0, reads = 0;
+  for (;; reads++) {
+    world();
+    unplug();
+    after_reads(reads, lock_dir);
+    plug_in(60000);
+    bool hit = v_reads_left < 0;
+    v_reads_left = -1;
+    int made = v_nsp - 5;
+    if (hit && v_destroys > 3) unrecorded++;
+    unplug_blank();
+    lock_record(DIR_READ_ONLY, false);
+    if (made < 0 || v_dock_crashes) expect("locked part way", order(), "no space lost");
+    expect("locked part way", order(), "P A B C");
+    plug_in(60000);
+    expect_mirrored("locked part way");
+    if (!hit) break;
+  }
+  assert(reads > 20 && unrecorded > 0);
+  printf("ok    world: no mirror is made or kept while its record cannot be saved, and a reconnect after that makes them\n");
+}
+
 static void test_spare(void) {
   char why[64];
   world();
@@ -2131,6 +2241,7 @@ int main(void) {
   test_sweep();
   test_displays();
   test_mismatch();
+  test_unsaved_record();
   test_spare();
   test_frames();
   test_names();
