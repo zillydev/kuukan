@@ -46,8 +46,7 @@ static void sweep_timer_start(void) {
       DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
   dispatch_source_set_timer(t, DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
   dispatch_source_set_event_handler(t, ^{
-    rebuild_windows();
-    pin_borders_reconcile();
+    sweep_windows();
     snapshot_mirror_windows();
     ccm_poll();
     names_retry_save();

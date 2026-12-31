@@ -181,55 +181,66 @@ int settled_primary(void) {
   return -1;
 }
 
-// Per-space window sweep matching sketchybar app_windows.c:177-222.
-void rebuild_windows(void) {
+// Appends the space's windows to out, matching sketchybar app_windows.c:177-222. A space without windows answers with an
+// empty array; NULL is a failed query or a space that is gone.
+static bool list_windows(uint64_t sid, struct win* out, int* n) {
+  CFNumberRef num = CFNumberCreate(NULL, kCFNumberSInt64Type, &sid);
+  CFArrayRef space_list = CFArrayCreate(NULL, (const void**)&num, 1,
+                                        &kCFTypeArrayCallBacks);
+  CFRelease(num);
+  uint64_t set_tags = 1, clear_tags = 0;
+  CFArrayRef window_list = SLSCopyWindowsWithOptionsAndTags(
+      g_cid, 0, space_list, 0x2, &set_tags, &clear_tags);
+  CFRelease(space_list);
+  if (!window_list) return false;
+  if (CFArrayGetCount(window_list) == 0) { CFRelease(window_list); return true; }
+  CFTypeRef query = SLSWindowQueryWindows(g_cid, window_list, 0x0);
+  CFRelease(window_list);
+  if (!query) return false;
+  CFTypeRef it = SLSWindowQueryResultCopyWindows(query);
+  CFRelease(query);
+  if (!it) return false;
   pid_t self_pid = getpid();
-  int nwin = 0;
-  for (int i = 0; i < g_nsp && nwin < MAX_WINDOWS; i++) {
-    uint64_t sid = g_sp[i].sid;
-    CFNumberRef num = CFNumberCreate(NULL, kCFNumberSInt64Type, &sid);
-    CFArrayRef space_list = CFArrayCreate(NULL, (const void**)&num, 1,
-                                          &kCFTypeArrayCallBacks);
-    CFRelease(num);
-    uint64_t set_tags = 1, clear_tags = 0;
-    CFArrayRef window_list = SLSCopyWindowsWithOptionsAndTags(
-        g_cid, 0, space_list, 0x2, &set_tags, &clear_tags);
-    if (window_list) {
-      if (CFArrayGetCount(window_list) > 0) {
-        CFTypeRef query = SLSWindowQueryWindows(g_cid, window_list, 0x0);
-        if (query) {
-          CFTypeRef it = SLSWindowQueryResultCopyWindows(query);
-          if (it) {
-            while (SLSWindowIteratorAdvance(it) && nwin < MAX_WINDOWS) {
-              if (!sls_iterator_window_suitable(it)) continue;
-              uint32_t wid = SLSWindowIteratorGetWindowID(it);
-              int wcid = 0;
-              pid_t pid = 0;
-              SLSGetWindowOwner(g_cid, wid, &wcid);
-              SLSConnectionGetPID(wcid, &pid);
-              if (pid == self_pid) continue;
-              struct win* w = &g_win[nwin++];
-              w->wid = wid;
-              w->sid = sid;
-              w->pid = pid;
-              w->sticky = (SLSWindowIteratorGetTags(it) & SLS_WINDOW_TAG_STICKY) != 0;
-              w->app[0] = '\0';
-              char* name = workspace_copy_app_name(pid);
-              if (name) {
-                snprintf(w->app, sizeof(w->app), "%s", name);
-                free(name);
-              }
-            }
-            CFRelease(it);
-          }
-          CFRelease(query);
-        }
-      }
-      CFRelease(window_list);
+  while (*n < MAX_WINDOWS && SLSWindowIteratorAdvance(it)) {
+    if (!sls_iterator_window_suitable(it)) continue;
+    uint32_t wid = SLSWindowIteratorGetWindowID(it);
+    int wcid = 0;
+    pid_t pid = 0;
+    SLSGetWindowOwner(g_cid, wid, &wcid);
+    SLSConnectionGetPID(wcid, &pid);
+    if (pid == self_pid) continue;
+    struct win* w = &out[(*n)++];
+    w->wid = wid;
+    w->sid = sid;
+    w->pid = pid;
+    w->sticky = (SLSWindowIteratorGetTags(it) & SLS_WINDOW_TAG_STICKY) != 0;
+    w->app[0] = '\0';
+    char* name = workspace_copy_app_name(pid);
+    if (name) {
+      snprintf(w->app, sizeof(w->app), "%s", name);
+      free(name);
     }
-    CFRelease(space_list);
   }
-  g_nwin = nwin;
+  CFRelease(it);
+  return true;
+}
+
+bool rebuild_windows(void) {
+  static struct win next[MAX_WINDOWS];
+  int n = 0;
+  for (int i = 0; i < g_nsp && n < MAX_WINDOWS; i++)
+    if (!list_windows(g_sp[i].sid, next, &n)) return false;
+  memcpy(g_win, next, sizeof(next[0]) * (size_t)n);
+  g_nwin = n;
+  return true;
+}
+
+bool settled_windows(void) {
+  for (int t = 0; t < 20; t++) {
+    if (t) usleep(SETTLE_US);
+    if (rebuild_windows()) return true;
+  }
+  return false;
 }
 
 void wait_rebuild(void) { usleep(120000); rebuild_spaces(); }
@@ -278,13 +289,14 @@ int spare_space(uint64_t sid, char* why, size_t whysz) {
   for (int t = 0; t < 2; t++) {
     if (t) usleep(SETTLE_US);
     rebuild_spaces();
-    rebuild_windows();
+    bool listed = settled_windows();
     int i = sp_by_sid(sid);
     const char* no = i < 0 ? "not listed"
                    : !spaces_sound(g_sp, g_nsp) ? "the space list is unclear"
                    : g_sp[i].fullscreen ? "fullscreen"
                    : g_sp[i].mc <= PINNED ? "pinned"
                    : name_for_uuid(g_sp[i].uuid) ? "it has a name"
+                   : !listed ? "the window list is unclear"
                    : win_on_sid(sid) > 0 ? "it holds windows" : NULL;
     if (no) { snprintf(why, whysz, "kept: %s", no); return -1; }
   }
@@ -638,3 +650,5 @@ void pin_borders_reconcile(void) {
   }
   if (g_npinned == 0) g_pin_timer_gen++;
 }
+
+void sweep_windows(void) { if (rebuild_windows()) pin_borders_reconcile(); }

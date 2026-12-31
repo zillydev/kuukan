@@ -324,7 +324,8 @@ int visible_on_display(int display) {
 bool rebuild_spaces(void) { world_reindex(); return true; }
 bool names_known(void) { return true; }
 bool settled_spaces(void) { world_reindex(); return spaces_sound(g_sp, g_nsp); }
-void rebuild_windows(void) {}
+bool rebuild_windows(void) { return true; }
+bool settled_windows(void) { return true; }
 void wait_rebuild(void) { world_reindex(); }
 int find_space(uint64_t sid) { return sp_by_sid(sid); }
 void snapshot_spaces(struct sid_set* seen) { seen->n = 0; sid_set_add(seen, g_sp, g_nsp); }

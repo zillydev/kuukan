@@ -47,8 +47,7 @@ static uint64_t space_with(uint32_t wid) {
 }
 
 static void reconcile_stranded(bool disconnecting) {
-  if (!settled_spaces()) return;
-  rebuild_windows();
+  if (!settled_spaces() || !settled_windows()) return;
   for (int k = 0; k < g_nmwins; k++) {
     uint64_t left = g_mwins[k].left, on = space_with(g_mwins[k].wid);
     int cur = sp_by_sid(on);
@@ -62,7 +61,7 @@ static void reconcile_stranded(bool disconnecting) {
   }
   if (!disconnecting || g_nmwins == 0) return;
   usleep(120000); // for the moves to show
-  rebuild_windows();
+  settled_windows();
   for (int k = 0; k < g_nmwins; k++) g_mwins[k].left = space_with(g_mwins[k].wid);
 }
 
@@ -123,7 +122,7 @@ void snapshot_mirror_windows(void) {
   if (g_ndisplays < 2) return;
   struct space_pair pairs[MAX_SPACES];
   int npairs = load_pairs(pairs), n = 0;
-  rebuild_windows();
+  if (!rebuild_windows()) return; // the last good snapshot is what an unplug right after this goes by
   for (int w = 0; w < g_nwin && n < MAX_WINDOWS; w++) {
     if (g_win[w].sticky) continue;
     int si = sp_by_sid(g_win[w].sid);
@@ -488,8 +487,7 @@ static void mirror_connect_step(void) {
     if (pi >= 0 && g_sp[pi].display == 2) continue; // the user made these two trade places
     char err[128] = "";
     uint64_t sid = g_sp[mi].sid;
-    rebuild_windows();
-    if (pi >= 0) {
+    if (pi >= 0 && settled_windows()) {
       for (int w = 0; w < g_nwin; w++)
         if (g_win[w].sid == sid && !g_win[w].sticky) move_window(g_win[w].wid, pi);
     }
@@ -581,7 +579,7 @@ void mirror_disconnect(void) {
       continue;
     }
     for (int pass = 0; pass < 6; pass++) {
-      rebuild_windows();
+      if (!settled_windows()) break;
       int mi = sp_by_uuid(m), pi = sp_by_uuid(pr);
       if (mi < 0 || pi < 0) break;
       uint64_t msid = g_sp[mi].sid;

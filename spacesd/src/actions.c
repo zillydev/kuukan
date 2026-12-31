@@ -194,7 +194,7 @@ static void fit_window_pass(uint32_t wid, pid_t pid, uint64_t sid, int left, str
     // Ask once per frame: `tried` starts as the frame on the old display, so a window that has not arrived is left
     // alone, and one that refuses the size (fixed or minimum size) keeps the frame it had.
     if (rect_eq(cur, tried)) { fit_window_pass(wid, pid, sid, left - 1, tried); return; }
-    rebuild_windows();
+    if (!rebuild_windows()) { fit_window_pass(wid, pid, sid, left - 1, tried); return; }
     uint64_t on = 0, dest = sid;
     for (int w = 0; w < g_nwin && !on; w++)
       if (g_win[w].wid == wid) on = g_win[w].sid;
@@ -280,7 +280,7 @@ static void cmd_destroy(char* reply, size_t rsz) {
     int dest = t_sid ? find_space(t_sid) : -1;
     if (dest < 0) dest = sp_by_mc(PINNED);
     if (si < 0 || dest < 0) break;
-    rebuild_windows();
+    if (!settled_windows()) break;
     int moved = 0;
     for (int w = 0; w < g_nwin; w++) {
       if (g_win[w].sid != s_sid || g_win[w].sticky) continue;

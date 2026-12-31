@@ -54,7 +54,11 @@ int visible_on_display(int display);
 #define SETTLE_US 15000 // longer than the 3 to 8 ms a transient SkyLight lie lasts
 
 bool rebuild_spaces(void);
-void rebuild_windows(void);
+// False if SkyLight did not answer for every space; g_win then keeps the last full answer, which may be out of date,
+// so nothing may be destroyed, moved or forgotten by it.
+bool rebuild_windows(void);
+// Tries that for up to 0.3 s, for a step that gets no second chance.
+bool settled_windows(void);
 void wait_rebuild(void);
 // Reads the list until two in a row are sound and the same, since one alone can be wrong. False if none are, and then
 // nothing may be destroyed, moved, named or recorded by what the list says.
@@ -92,3 +96,5 @@ void pin_border_add(uint32_t wid);
 void pin_border_remove(uint32_t wid);
 void pin_borders_sync(void);
 void pin_borders_reconcile(void);
+// The 5 s timer's scan. The last table may predate a pin, so pins are judged only by a full answer.
+void sweep_windows(void);

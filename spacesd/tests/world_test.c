@@ -46,11 +46,11 @@ static uint64_t v_untyped_sid;
 static bool v_swapped;
 enum fault_kind {
   F_NONE, F_MISSING, F_UNTYPED, F_WRONG_TYPE, F_WRONG_DISPLAY, F_NO_LIST, F_ONE_DISPLAY, F_CURRENT, F_ACTIVE,
-  F_CALL_TYPE, F_NO_WINDOWS, F_KINDS
+  F_CALL_TYPE, F_NO_WINDOWS, F_NO_QUERY, F_NO_ITERATOR, F_KINDS
 };
 static const char* const FAULTS[F_KINDS] = {
   "no fault", "space missing", "space untyped", "wrong type", "wrong display", "no list", "one display", "wrong current space",
-  "wrong active space", "wrong SLSSpaceGetType", "no windows"
+  "wrong active space", "wrong SLSSpaceGetType", "no window list", "no window query", "no window iterator"
 };
 // After `after` good answers, wrong for `reads` answers, or if reads is 0 for the 8 ms from the first one.
 static struct { enum fault_kind kind; uint64_t sid, until; int after, reads; } v_fault;
@@ -217,12 +217,15 @@ int SLSSpaceGetType(int cid, uint64_t sid) {
 static uint32_t v_iter[32];
 static uint64_t v_iter_tags[32];
 static int v_niter, v_iter_at;
+static uint64_t v_iter_sid;
 CFArrayRef SLSCopyWindowsWithOptionsAndTags(int cid, uint32_t owner, CFArrayRef spaces, uint32_t options, uint64_t* set, uint64_t* clear) {
   (void)cid; (void)owner; (void)options; (void)set; (void)clear;
   uint64_t sid = 0;
   CFNumberGetValue(CFArrayGetValueAtIndex(spaces, 0), kCFNumberSInt64Type, &sid);
   if (sid == v_fault.sid && wrong(F_NO_WINDOWS)) return NULL;
   int si = v_at(sid);
+  if (si < 0) return NULL; // as macOS 27 does; a space without windows gets an empty array
+  v_iter_sid = sid;
   CFMutableArrayRef out = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
   v_niter = 0;
   for (int i = 0; i < v_nwin; i++) {
@@ -236,8 +239,14 @@ CFArrayRef SLSCopyWindowsWithOptionsAndTags(int cid, uint32_t owner, CFArrayRef 
   }
   return out;
 }
-CFTypeRef SLSWindowQueryWindows(int cid, CFArrayRef windows, int count) { (void)cid; (void)count; return CFRetain(windows); }
-CFTypeRef SLSWindowQueryResultCopyWindows(CFTypeRef q) { v_iter_at = -1; return CFRetain(q); }
+CFTypeRef SLSWindowQueryWindows(int cid, CFArrayRef windows, int count) {
+  (void)cid; (void)count;
+  return v_iter_sid == v_fault.sid && wrong(F_NO_QUERY) ? NULL : CFRetain(windows);
+}
+CFTypeRef SLSWindowQueryResultCopyWindows(CFTypeRef q) {
+  v_iter_at = -1;
+  return v_iter_sid == v_fault.sid && wrong(F_NO_ITERATOR) ? NULL : CFRetain(q);
+}
 bool SLSWindowIteratorAdvance(CFTypeRef it) { (void)it; return ++v_iter_at < v_niter; }
 uint32_t SLSWindowIteratorGetParentID(CFTypeRef it) { (void)it; return 0; }
 uint32_t SLSWindowIteratorGetWindowID(CFTypeRef it) { (void)it; return v_iter[v_iter_at]; }
@@ -581,7 +590,7 @@ static void settle(void) {
 }
 // What spacesd.c's 5 s timer does to the state under test.
 static void five_second_sweep(void) {
-  rebuild_windows();
+  sweep_windows();
   snapshot_mirror_windows();
   names_retry_save();
 }
@@ -1437,6 +1446,72 @@ static void test_window_snapshot(void) {
   printf("ok    world: a display change brings windows back only to their own workspace\n");
 }
 
+static void put_win(uint32_t wid, const char* on) {
+  for (int w = 0; w < v_nwin; w++) if (v_win[w].wid == wid) v_win[w].sid = sid_of(on);
+}
+// macOS drops mirror b with the display and puts its window on the pinned space.
+static void unplug_dropping_b(void) {
+  v_remove(v_named("b"));
+  put_win(2, "P");
+  unplug();
+}
+
+// A window scan that fails says nothing about where windows are; one that finds none on display 2 does.
+static void test_failed_scan(void) {
+  const enum fault_kind kinds[] = {F_NO_WINDOWS, F_NO_QUERY, F_NO_ITERATOR};
+  for (int k = 0; k < 3; k++) {
+    for (int sweeps = 1; sweeps <= 3; sweeps++) {
+      world();
+      v_faults_hit = 0;
+      fault(kinds[k], "b", 0, 1000);
+      for (int n = 0; n < sweeps; n++) five_second_sweep();
+      assert(v_faults_hit == 2 * sweeps && win_on_sid(sid_of("b")) == 1 && win_on_sid(sid_of("A")) == 1);
+      v_fault.kind = F_NONE;
+      unplug_dropping_b();
+      expect("failed scan before an unplug", space_of(2), "B");
+      expect("failed scan before an unplug", order(), "P A B C");
+    }
+
+    // The user moves the window to space 1, and the next good scan sees display 2 without windows.
+    world();
+    put_win(2, "P");
+    fault(kinds[k], "A", 0, 2);
+    five_second_sweep();
+    assert(v_fault.kind == F_NONE);
+    five_second_sweep();
+    unplug_dropping_b();
+    expect("no windows on display 2", space_of(2), "P");
+
+    // Failures while the unplug itself is handled. If mirror b outlives its window's move, no second pass follows.
+    for (int after = 0; after < 16; after++) {
+      for (int reads = 1; reads <= 4; reads++) {
+        world();
+        fault(kinds[k], "A", after, reads);
+        if (reads % 2) { put_win(2, "P"); unplug(); }
+        else unplug_dropping_b();
+        expect("failed scan during an unplug", space_of(2), "B");
+        expect("failed scan during an unplug", order(), "P A B C");
+      }
+    }
+  }
+
+  // The last good answer predates the pin, so it must not pass for an unpin.
+  world();
+  v_focused = 1;
+  expect("pin", run(1, "pin", NULL), "ok: window 1 pinned");
+  fault(F_NO_WINDOWS, "A", 0, 2);
+  five_second_sweep();
+  assert(g_npinned == 1 && v_pin_borders_live == 1);
+  run(1, "pin", NULL);
+
+  // While scans keep failing, no space passes for empty.
+  char why[64];
+  world();
+  fault(F_NO_WINDOWS, "b", 0, 1000);
+  expect("no scan", (spare_space(sid_of("c"), why, sizeof(why)), why), "kept: the window list is unclear");
+  printf("ok    world: a failed window scan keeps the last good snapshot, and an empty one clears it\n");
+}
+
 static int v_gone_by_replug;
 static void display_is_back(void) {
   v_ndisp = 2;
@@ -2007,6 +2082,7 @@ int main(void) {
   test_wrong_target();
   test_send();
   test_window_snapshot();
+  test_failed_scan();
   test_replug_midway();
   test_move();
   test_create();
