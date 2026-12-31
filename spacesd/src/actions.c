@@ -113,7 +113,7 @@ static void cmd_app(const char* name, char* reply, size_t rsz) {
   snprintf(reply, rsz, "ok");
 }
 
-static bool create_space_on(int d, char out[40], char* err, size_t errsz) {
+static bool create_space_on(int d, struct sp* made, char* err, size_t errsz) {
   struct sid_set seen;
   snapshot_spaces(&seen);
   if (yabai_display_count() < d) { snprintf(err, errsz, "yabai does not answer or lacks display %d", d); return false; }
@@ -128,7 +128,7 @@ static bool create_space_on(int d, char out[40], char* err, size_t errsz) {
     snprintf(err, errsz, "new space landed on d%d%s%s", on, *why ? ", " : "", why);
     return false;
   }
-  memcpy(out, g_sp[nu].uuid, 40);
+  *made = g_sp[nu];
   int last = last_space_on(g_sp, g_nsp, d);
   if (last >= 0 && last != nu) {
     reorder_space(nu, last, err, errsz);
@@ -138,20 +138,23 @@ static bool create_space_on(int d, char out[40], char* err, size_t errsz) {
 }
 
 static void cmd_create(const char* name, char* reply, size_t rsz) {
-  char err[128] = "", p_uuid[40], m_uuid[40];
-  if (!create_space_on(1, p_uuid, err, sizeof(err))) {
+  char err[128] = "";
+  struct sp workspace, mirror;
+  if (!create_space_on(1, &workspace, err, sizeof(err))) {
     snprintf(reply, rsz, "err: create: %s", err);
     return;
   }
-  if (name && *name) names_set(p_uuid, name);
-  int p = sp_by_uuid(p_uuid);
+  if (name && *name) names_set(workspace.uuid, name);
+  int p = sp_by_uuid(workspace.uuid);
   bool two = g_ndisplays >= 2;
   // Display 2 may have a spare space, such as the one it came with when there was no workspace to mirror.
-  if (two && p >= 0 && g_sp[p].pair < 0 && !create_space_on(2, m_uuid, err, sizeof(err)))
-    logln("create: mirror: %s", err);
+  if (two && p >= 0 && g_sp[p].pair < 0 && mirrors_recordable()) {
+    if (create_space_on(2, &mirror, err, sizeof(err))) mirror_record_new(&mirror);
+    else logln("create: mirror: %s", err);
+  }
   full_resync("create");
   if (two) mirrors_remember();
-  p = sp_by_uuid(p_uuid);
+  p = sp_by_uuid(workspace.uuid);
   if (p >= 0) {
     char freply[128] = "";
     cmd_focus(p, freply, sizeof(freply));

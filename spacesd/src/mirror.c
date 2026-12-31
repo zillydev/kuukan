@@ -91,6 +91,12 @@ static bool save_pairs_file(const char* text) {
   return false;
 }
 
+bool mirrors_recordable(void) {
+  if (save_pairs_file(NULL)) return true;
+  logln("mirror: making no mirror, as it could not be recorded");
+  return false;
+}
+
 static bool write_pairs(const struct space_pair* pairs, int n) {
   char buf[8192] = "";
   size_t off = 0;
@@ -378,14 +384,28 @@ static bool remember_mirror(struct space_pair p) {
   return write_pairs(pairs, n);
 }
 
-// For a mirror that is about to be D2's last space.
+// For a mirror that is, or is about to be, D2's last space. A primary taken from positions that do not say who pairs
+// would hide that the displays have traded places, or have the order repair go by it.
 static bool remember_new_mirror(const char* uuid) {
   struct space_pair p = {.primary = "-"};
-  bool settled = settled_spaces();
-  for (int i = 0; settled && i < g_nsp; i++)
+  bool pairs_known = settled_spaces() && !g_order_unknown && !mirrors_swapped();
+  for (int i = 0; pairs_known && i < g_nsp; i++)
     if (g_sp[i].display == 1 && g_sp[i].pair >= 0) p = pair_of(i);
   memcpy(p.mirror, uuid, sizeof(p.mirror));
   return remember_mirror(p);
+}
+
+static void destroy_new_space(uint64_t sid, const char* why) {
+  char err[128] = "";
+  logln("mirror: destroying the new space, as it is %s", why);
+  int i = spare_space(sid, err, sizeof(err));
+  if (i < 0 || !destroy_space(i, err, sizeof(err))) logln("mirror: new space: %s", err);
+}
+
+bool mirror_record_new(const struct sp* made) {
+  if (remember_new_mirror(made->uuid)) return true;
+  destroy_new_space(made->sid, "not on record");
+  return false;
 }
 
 void mirrors_remember(void) {
@@ -416,25 +436,21 @@ static bool create_d2_space_at_end(void) {
   }
   int nu = wait_new_space(&seen);
   if (nu < 0) { logln("mirror connect: new space not found"); return false; }
-  uint64_t sid = g_sp[nu].sid;
-  char u[40];
-  memcpy(u, g_sp[nu].uuid, 40);
-  if (g_sp[nu].display != 2) {
+  struct sp made = g_sp[nu];
+  if (made.display != 2) {
     if (!carry_space(nu, 2, err, sizeof(err))) logln("mirror connect: move to d2 failed: %s", err);
     wait_rebuild();
-    nu = find_space(sid);
+    nu = find_space(made.sid);
   }
   if (nu < 0) return false;
-  int on = g_sp[nu].display;
-  // yabai may still carry out a command it did not answer; recorded, the space is cleaned up once yabai answers.
-  if (on != 2 && yabai_silent()) { remember_new_mirror(u); return false; }
-  if (on != 2 || !remember_new_mirror(u)) {
-    logln("mirror connect: new space on d%d is %s, destroying it", on, on == 2 ? "not on record" : "a stray");
-    nu = spare_space(sid, err, sizeof(err));
-    if (nu < 0 || !destroy_space(nu, err, sizeof(err))) logln("mirror connect: %s", err);
+  if (g_sp[nu].display != 2) {
+    // yabai may still carry out a command it did not answer; recorded, the space is cleaned up once yabai answers.
+    if (yabai_silent()) remember_new_mirror(made.uuid);
+    else destroy_new_space(made.sid, "not on display 2");
     return false;
   }
-  nu = find_space(sid);
+  if (!mirror_record_new(&made)) return false;
+  nu = find_space(made.sid);
   int last = last_space_on(g_sp, g_nsp, 2);
   if (nu >= 0 && last >= 0 && last != nu &&!reorder_space(nu, last, err, sizeof(err))) logln("mirror connect: %s", err);
   return true;
@@ -519,9 +535,7 @@ static void mirror_connect_step(void) {
     if (g_leftover_tries++ < 10 || !settled_spaces()) { schedule_connect_step(500); return; }
   }
 
-  // A mirror that is not on record would stay as a workspace at the next unplug and get a mirror of its own after it.
-  if (!save_pairs_file(NULL)) {
-    logln("mirror connect: making no mirrors, as they could not be recorded");
+  if (!mirrors_recordable()) {
     end_connect("connect-abort");
     return;
   }

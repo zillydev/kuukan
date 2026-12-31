@@ -1,5 +1,6 @@
 // mirror.h — multi-display mirroring, sync/resync, and display reconfiguration lifecycle.
 #pragma once
+#include "model.h"
 #include <CoreGraphics/CoreGraphics.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -10,6 +11,11 @@ void full_resync(const char* why);
 void mirrors_persist(void);
 // Records mirrors that are in use but not on record, also while workspaces and mirrors do not match up.
 void mirrors_remember(void);
+// Whether the pair file can be saved, to ask before making a mirror: one that is not on record would stay as a workspace
+// at the next unplug and get a mirror of its own at the replug.
+bool mirrors_recordable(void);
+// Records a mirror spacesd has just made at the end of display 2, or destroys it if that fails.
+bool mirror_record_new(const struct sp* made);
 // The mirror on record for the workspace g_sp[p], or -1. Positions say who is shown together, not whose mirror it is.
 int mirror_on_record(int p);
 bool mirrors_swapped(void);

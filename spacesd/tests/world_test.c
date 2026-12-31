@@ -971,9 +971,11 @@ static void unplug_blank(void) {
   if (i >= 0) v_remove(i);
   unplug();
 }
-static void expect_mirrored(const char* what) {
+static void expect_mirrored(const char* what, int n) {
+  char want[48];
+  snprintf(want, sizeof(want), "%d workspaces with %d mirrors", n, n);
   int mirrors, workspaces = count_workspaces(g_sp, g_nsp, &mirrors);
-  if (workspaces != 3 || mirrors != 3) expect(what, order(), "3 workspaces with 3 mirrors");
+  if (workspaces != n || mirrors != n) expect(what, order(), want);
 }
 
 enum lock { DIR_READ_ONLY, FILE_LOCKED, FILE_UNREADABLE };
@@ -1014,7 +1016,7 @@ static void test_unsaved_record(void) {
     lock_record(CASES[k].how, false);
     expect(what, saved(g_pairs_path), record ? record : "");
     plug_in(60000);
-    expect_mirrored(what);
+    expect_mirrored(what, 3);
     unplug_blank();
     expect(what, order(), "P A B C");
   }
@@ -1024,7 +1026,7 @@ static void test_unsaved_record(void) {
   unplug();
   assert(chmod(g_pairs_path, 0400) == 0);
   plug_in(60000);
-  expect_mirrored("read-only file");
+  expect_mirrored("read-only file", 3);
   unplug_blank();
   expect("read-only file", order(), "P A B C");
 
@@ -1062,11 +1064,93 @@ static void test_unsaved_record(void) {
     if (made < 0 || v_dock_crashes) expect("locked part way", order(), "no space lost");
     expect("locked part way", order(), "P A B C");
     plug_in(60000);
-    expect_mirrored("locked part way");
+    expect_mirrored("locked part way", 3);
     if (!hit) break;
   }
   assert(reads > 20 && unrecorded > 0);
   printf("ok    world: no mirror is made or kept while its record cannot be saved, and a reconnect after that makes them\n");
+}
+
+// The same for alt+n with the display already there: the workspace comes all the same, its mirror only on record.
+static void test_unsaved_create(void) {
+  const struct { const char* what; enum lock how; } CASES[] = {
+    {"alt+n, read-only directory", DIR_READ_ONLY},
+    {"alt+n, locked file", FILE_LOCKED},
+    {"alt+n, unreadable file", FILE_UNREADABLE},
+  };
+  for (size_t k = 0; k < sizeof(CASES) / sizeof(CASES[0]); k++) {
+    const char* what = CASES[k].what;
+    world();
+    lock_record(CASES[k].how, true);
+    expect(what, run(2, "create", "one"), "ok: created one");
+    expect(what, run(2, "create", "two"), "ok: created two");
+    settle();
+    expect(what, order(), "P A B C new-8 new-9 | a b c");
+    expect(what, name_for_uuid("new-9"), "two");
+    assert(v_destroys == 0);
+    lock_record(CASES[k].how, false);
+    expect(what, saved(g_pairs_path), "a A\nb B\nc C\n");
+    unplug();
+    expect(what, order(), "P A B C new-8 new-9");
+    plug_in(60000);
+    expect_mirrored(what, 5);
+    run(2, "create", "three");
+    settle();
+    expect_mirrored(what, 6);
+    unplug_blank();
+    assert(v_nsp == 7);
+  }
+
+  // The display came while the file could not be saved, so no workspace has a mirror.
+  world();
+  unplug();
+  unlink(g_pairs_path);
+  lock_dir();
+  plug_in(60000);
+  run(2, "create", "one");
+  settle();
+  expect("alt+n without mirrors", order(), "P A B C new-9 | blank");
+  unplug_blank();
+  expect("alt+n without mirrors", order(), "P A B C new-9");
+  lock_record(DIR_READ_ONLY, false);
+
+  // The record stops being writable at any one moment of alt+n.
+  int kept = 0, destroyed = 0, none = 0;
+  for (int reads = 0;; reads++) {
+    const char* what = "alt+n, locked part way";
+    world();
+    after_reads(reads, lock_dir);
+    expect(what, run(2, "create", "one"), "ok: created one");
+    bool hit = v_reads_left < 0;
+    v_reads_left = -1;
+    if (v_nsp == 9) kept++;
+    else if (v_destroys == 1) destroyed++;
+    else if (v_next_sid == 8) none++;
+    settle();
+    unplug();
+    lock_record(DIR_READ_ONLY, false);
+    expect(what, order(), "P A B C new-8");
+    assert(v_dock_crashes == 0);
+    plug_in(60000);
+    expect_mirrored(what, 4);
+    if (!hit) break;
+  }
+  assert(kept > 1 && destroyed > 0 && none > 0);
+
+  // Of displays that have traded places, positions do not say whose the mirror is, but it is on record as one.
+  world();
+  for (int i = 1; i < 4; i++) v_sp[i].display = 2;
+  for (int i = 4; i < 7; i++) v_sp[i].display = 1;
+  while (v_sp[1].display == 2) v_move(1, 6);
+  v_show(sid_of("a"));
+  v_show(sid_of("A"));
+  rebuild_spaces();
+  assert(mirrors_swapped());
+  run(2, "create", "one");
+  expect("alt+n, displays swapped", order(), "P a b c new-8 | A B C new-9");
+  expect("alt+n, displays swapped", saved(g_pairs_path), "a A\nb B\nc C\nnew-9 -\n");
+  assert(mirrors_swapped());
+  printf("ok    world: alt+n makes the workspace but no mirror while its record cannot be saved, and keeps none unrecorded\n");
 }
 
 static void test_spare(void) {
@@ -2242,6 +2326,7 @@ int main(void) {
   test_displays();
   test_mismatch();
   test_unsaved_record();
+  test_unsaved_create();
   test_spare();
   test_frames();
   test_names();
