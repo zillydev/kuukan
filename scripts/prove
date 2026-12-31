@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Replays the proofs in scripts/proofs against this checkout's agent VM (started if needed, stopped after
-# unless it was already running). `scripts/prove [--wait S] [name ...]`
+# Replays the proofs in scripts/proofs against this checkout's agent VM, started and stopped here unless it is up:
+# `scripts/prove [--wait S] [name ...]`, S being how long to wait for another run here and for a free VM slot.
 set -uo pipefail
 # shellcheck source=vm/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/vm/lib.sh"
 cd "$ROOT" || exit 1
 
-wait_args=()
+wait_s=0
 if [[ "${1:-}" == --wait ]]; then
-  [[ -n "${2:-}" ]] || { echo "prove: --wait requires seconds" >&2; exit 2; }
-  wait_args=(--wait "$2")
+  [[ "${2:-}" =~ ^[0-9]+$ ]] || { echo "prove: --wait requires seconds" >&2; exit 2; }
+  wait_s=$((10#$2))
   shift 2
 fi
 
@@ -24,21 +24,32 @@ else
   proofs=(scripts/proofs/*.sh)
 fi
 
-was_running=""
+# Not VM_STATE_LOCK: the agent-app.sh sync below takes that one.
+PROVE_LOCK="$STATE/prove.lock"
 started_vm=""
-vm_running && was_running=1
+proof_pid=""
 cleanup() {
+  # A signal ends this script, not the proof, which would go on driving the VM under the next run.
+  if [[ -n "$proof_pid" ]]; then
+    kill -TERM "$proof_pid" 2>/dev/null || true
+    wait "$proof_pid" 2>/dev/null || true
+  fi
   if [[ -n "$started_vm" ]]; then
     scripts/agent-app.sh stop >/dev/null 2>&1 || true
   fi
+  vm_lock_release "$PROVE_LOCK"
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if [[ -z "$was_running" ]]; then
-  scripts/agent-app.sh start "${wait_args[@]+"${wait_args[@]}"}" || exit 1
+vm_lock_acquire "$PROVE_LOCK" "$wait_s" "scripts/prove; --wait S waits for it"
+
+# Only the lock holder may ask: the run before it may have been about to stop the VM.
+if ! vm_running; then
+  left=$((wait_s - SECONDS))
+  scripts/agent-app.sh start --wait "$((left > 0 ? left : 0))" || exit 1
   started_vm=1
 fi
 
@@ -67,12 +78,14 @@ PROOF_TIMEOUT_S="${PROOF_TIMEOUT_S:-180}"
 run_with_timeout() {
   local limit=$1 script=$2 log=$3
   bash "$script" >>"$log" 2>&1 &
-  local pid=$! late="$STATE/proof-late.$$"
+  proof_pid=$!
+  local pid=$proof_pid late="$STATE/proof-late.$$"
   rm -f "$late"
   (sleep "$limit"; touch "$late"; kill -TERM "$pid" 2>/dev/null; sleep 2; kill -KILL "$pid" 2>/dev/null) >/dev/null 2>&1 &
   local dog=$!
   wait "$pid"
   local rc=$?
+  proof_pid=""
   kill "$dog" 2>/dev/null || true
   wait "$dog" 2>/dev/null || true
   if [[ -e "$late" ]]; then
